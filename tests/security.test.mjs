@@ -63,42 +63,32 @@ test("Telegram webhook rejects a wrong secret before handling an update", async 
   const response = await worker.fetch(telegramRequest({ update_id: 10, message: { chat: { id: 42 }, text: "/start" } }, "wrong-secret"), env, {});
   assert.equal(response.status, 401);
 });
-test("admin can register a secure webhook without terminal commands", async () => {
+test("scheduled setup registers the secure Telegram webhook automatically", async () => {
   const env = makeEnv();
   let registration;
   globalThis.fetch = async (url, options) => {
-    if (String(url).includes("/setWebhook")) registration = { url: String(url), body: JSON.parse(options.body) };
+    registration = { url: String(url), body: JSON.parse(options.body) };
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
   };
-  const response = await worker.fetch(telegramRequest(
-    { update_id: 101, message: { chat: { id: 777 }, text: "/securewebhook" } }
-  ), env, {});
-  assert.equal(response.status, 200);
+  let waited;
+  await worker.scheduled({}, env, { waitUntil(promise) { waited = promise; } });
+  await waited;
   assert.match(registration.url, /\/setWebhook$/);
   assert.equal(registration.body.url, "https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram");
-  assert.match(registration.body.secret_token, /^[a-f0-9]{64}$/);
-  assert.equal(await env.SITES.get("telegram_webhook_secret"), registration.body.secret_token);
-  const protectedUpdate = await worker.fetch(telegramRequest(
-    { update_id: 102, message: { chat: { id: 42 }, text: "/start" } },
-    registration.body.secret_token
-  ), env, {});
-  assert.equal(protectedUpdate.status, 200);
+  assert.equal(registration.body.secret_token, "test-webhook-secret");
+  assert.equal(await env.SITES.get("telegram_webhook_secret_fingerprint") !== null, true);
 });
 
-test("non-admin cannot register or rotate the Telegram webhook secret", async () => {
+test("scheduled webhook setup skips repeat registration until the secret changes", async () => {
   const env = makeEnv();
-  await env.SITES.put("telegram_webhook_secret", "existing-secret");
-  let setWebhookCalls = 0;
-  globalThis.fetch = async (url) => {
-    if (String(url).includes("/setWebhook")) setWebhookCalls++;
-    return new Response(JSON.stringify({ ok: true }), { status: 200 });
-  };
-  const response = await worker.fetch(telegramRequest(
-    { update_id: 103, message: { chat: { id: 123 }, text: "/securewebhook" } }
-  ), env, {});
-  assert.equal(response.status, 200);
-  assert.equal(setWebhookCalls, 0);
-  assert.equal(await env.SITES.get("telegram_webhook_secret"), "existing-secret");
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ ok: true }), { status: 200 }); };
+  let waited;
+  await worker.scheduled({}, env, { waitUntil(promise) { waited = promise; } });
+  await waited;
+  await worker.scheduled({}, env, { waitUntil(promise) { waited = promise; } });
+  await waited;
+  assert.equal(calls, 1);
 });
 
 test("Telegram update IDs are deduplicated", async () => {
