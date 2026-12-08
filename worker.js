@@ -17,7 +17,8 @@ export default {
     if (siteMatch && request.method === "GET") {
       const siteId = siteMatch[1], data = await env.SITES.get(`site_${siteId}`, "json");
       if (!data || typeof data.html !== "string") return new Response("Site not found", { status: 404 });
-      let html = data.html;
+      // Render latest saved customer assets on every visit, including older shared links.
+      let html = ensureUploadedAssetsApplied(data.html, data.assets || []);
       if (!data.paid) {
         const banner = `<div style="position:fixed;top:0;left:0;right:0;background:#ff6b00;color:white;padding:10px;text-align:center;font-family:sans-serif;font-weight:bold;font-size:14px;z-index:99999;box-shadow:0 2px 8px rgba(0,0,0,0.2);">🔒 PREVIEW MODE — Pay to unlock your full website</div><div style="position:fixed;bottom:0;left:0;right:0;background:#ff6b00;color:white;padding:10px;text-align:center;font-family:sans-serif;font-weight:bold;font-size:14px;z-index:99999;box-shadow:0 -2px 8px rgba(0,0,0,0.2);">🔒 PREVIEW MODE — Pay to unlock your full website</div>`;
         html = html.replace(/<body([^>]*)>/i, `<body$1>${banner}`);
@@ -649,7 +650,22 @@ function ensureUploadedAssetsApplied(html, assets, onlyPurpose) {
  const newest=p=>valid.filter(x=>x.purpose===p).sort((x,y)=>Number(y.uploadedAt||0)-Number(x.uploadedAt||0))[0];
  const esc=v=>String(v).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
  let out=html,logo=newest("logo");
- if(logo&&!out.includes(logo.url)){const img='<img src="'+esc(logo.url)+'" alt="Logo" class="webpanda-customer-logo" style="display:block;max-width:180px;max-height:56px;width:auto;height:auto;object-fit:contain" loading="eager">';if(/<nav\b[^>]*>/i.test(out))out=out.replace(/<nav\b[^>]*>/i,m=>m+img);else if(/<header\b[^>]*>/i.test(out))out=out.replace(/<header\b[^>]*>/i,m=>m+img);else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<header style="padding:16px 5%;display:flex;align-items:center">'+img+'</header>');}
+ if(logo){
+  const img='<img src="'+esc(logo.url)+'" alt="Logo" class="webpanda-customer-logo" style="display:inline-block;max-width:180px;max-height:64px;width:auto;height:auto;object-fit:contain;vertical-align:middle" loading="eager">';
+  const marked=/<(a|div|span)\b([^>]*(?:class|id)="[^"]*(?:logo|brand)[^"]*"[^>]*)>([\s\S]*?)<\/\1>/i;
+  const replaceMark=(inner)=>{
+   if(/<img\b/i.test(inner))return inner.replace(/<img\b[^>]*>/i,img);
+   if(/<svg\b[\s\S]*?<\/svg>/i.test(inner))return inner.replace(/<svg\b[\s\S]*?<\/svg>/i,img);
+   if(/<(i|span)\b[^>]*(?:icon|logo|brand)[^>]*>[\s\S]*?<\/\1>/i.test(inner))return inner.replace(/<(i|span)\b[^>]*(?:icon|logo|brand)[^>]*>[\s\S]*?<\/\1>/i,img);
+   return img+inner;
+  };
+  if(marked.test(out)){out=out.replace(marked,(whole,tag,attrs,inner)=>"<"+tag+attrs+">"+replaceMark(inner)+"</"+tag+">");}
+  else {
+   const shell=/<(nav|header)\b[^>]*>([\s\S]*?)<\/\1>/i;
+   if(shell.test(out)){out=out.replace(shell,(whole,tag,inner)=>"<"+tag+">"+(/<img\b/i.test(inner)||/<svg\b/i.test(inner)?replaceMark(inner):img+inner)+"</"+tag+">");}
+   else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<header style="padding:16px 5%;display:flex;align-items:center">'+img+'</header>');
+  }
+ }
  const favicon=newest("favicon");if(favicon&&!out.includes(favicon.url)){const tag='<link rel="icon" href="'+esc(favicon.url)+'">';if(/<head\b[^>]*>/i.test(out))out=out.replace(/<head\b[^>]*>/i,m=>m+tag);}
  const hero=newest("hero");if(hero&&!out.includes(hero.url)){const img='<img src="'+esc(hero.url)+'" alt="Featured image" class="webpanda-customer-hero" style="display:block;width:100%;height:auto;max-height:560px;object-fit:cover;border-radius:inherit" loading="eager">';const target=/<(section|div)\b[^>]*(?:class|id)=["'][^"']*(?:hero|banner|cover)[^"']*["'][^>]*>/i;if(target.test(out))out=out.replace(target,m=>m+img);else if(/<main\b[^>]*>/i.test(out))out=out.replace(/<main\b[^>]*>/i,m=>m+img);else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<main>'+img+'</main>');}
  const galleries=valid.filter(x=>x.purpose==="gallery"&&!out.includes(x.url));if(galleries.length){const cards=galleries.map((x,i)=>'<img src="'+esc(x.url)+'" alt="Gallery image '+(i+1)+'" loading="lazy" style="display:block;width:100%;height:240px;object-fit:cover;border-radius:12px">').join("");const section='<section id="customer-gallery" aria-label="Gallery" style="padding:48px 5%"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px">'+cards+'</div></section>';const target=/<(section|div)\b[^>]*(?:id|class)=["'][^"']*(?:gallery|portfolio)[^"']*["'][^>]*>/i;if(target.test(out))out=out.replace(target,m=>m+cards);else if(/<main\b[^>]*>[\s\S]*?<\/main>/i.test(out))out=out.replace(/<\/main>/i,section+'</main>');else if(/<body\b[^>]*>[\s\S]*?<\/body>/i.test(out))out=out.replace(/<\/body>/i,section+'</body>');}
