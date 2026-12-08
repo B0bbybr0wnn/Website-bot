@@ -635,7 +635,12 @@ async function handlePaystackWebhook(request,env){
    if(!sd.ownerChatId)sd.ownerChatId=String(chat);
    site.processedPaymentRefs=site.processedPaymentRefs||[];
    if(!site.processedPaymentRefs.includes(reference)){
-    sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;site.processedPaymentRefs.push(reference);await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));
+    if(!site.paid){
+     sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));
+     site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;
+    }
+    site.processedPaymentRefs.push(reference);
+    await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));
    }
    await env.SITES.put(`active_${chat}`,pending.siteId);
    const base="https://website-bot.bobbyjohon8585.workers.dev";let msg=`🎉 *Payment confirmed — your site is live!*\n\n🔗 ${base}/site/${pending.siteId}\n`;if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
