@@ -613,7 +613,7 @@ function escapeHtml(str) {
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get("sites_" + chatId, "json") || [];
   if (!sites.length) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite.");
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite.");
     return;
   }
   const activeId = await env.SITES.get("active_" + chatId);
@@ -636,7 +636,7 @@ async function handleMySites(chatId, env) {
     { text: "🗑 Delete " + (i + 1), callback_data: "site_delete:" + site.siteId }
   ]);
   if (sites.length > 50) lines.push("", "Showing actions for the first 50 websites.");
-  await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, lines.join("\\n"), buttons);
+  await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, lines.join("\n"), buttons);
 }
 async function handleSwitch(chatId,index,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
