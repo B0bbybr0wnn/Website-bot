@@ -339,11 +339,20 @@ _Reply /cancel to stop._`
       return;
     }
 
-    if (userText === "/mysites" || userText === "/delete" || userText === "/switch") {
+    if (userText === "/mysites") {
       await handleMySites(chatId, env);
       return;
     }
+    if (userText === "/delete" || userText === "/switch") {
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /mysites, then tap the complete /delete1 or /switch1 command beside the website you want.");
+      return;
+    }
 
+    const compactSwitchMatch = userText.trim().match(/^\/switch(\d+)(?:@[A-Za-z0-9_]+)?$/i);
+    if (compactSwitchMatch) {
+      await handleSwitch(chatId, Number(compactSwitchMatch[1]), env);
+      return;
+    }
     const switchMatch = userText.trim().match(/^\/switch(?:@[A-Za-z0-9_]+)?\s+(\d+)$/i);
     if (switchMatch) {
       await handleSwitch(chatId, Number(switchMatch[1]), env);
@@ -354,6 +363,11 @@ _Reply /cancel to stop._`
       return;
     }
 
+    const compactDeleteMatch = userText.trim().match(/^\/delete(\d+)(?:@[A-Za-z0-9_]+)?$/i);
+    if (compactDeleteMatch) {
+      await handleDelete(chatId, Number(compactDeleteMatch[1]), env);
+      return;
+    }
     const deleteMatch = userText.trim().match(/^\/delete(?:@[A-Za-z0-9_]+)?\s+(\d+)$/i);
     if (deleteMatch) {
       await handleDelete(chatId, Number(deleteMatch[1]), env);
@@ -635,7 +649,7 @@ async function handleMySites(chatId, env) {
       status + current,
       base + "/site/" + site.siteId,
       "↳ /switch " + (i + 1) + " — Edit this website",
-      "↳ /delete " + (i + 1) + " — Delete this website",
+      "↳ /delete" + (i + 1) + " — Delete this website",
       ""
     );
   }
