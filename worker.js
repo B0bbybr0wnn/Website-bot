@@ -941,9 +941,12 @@ async function releaseQueueJob(jobId, env) {
 }
 
 async function processNewSiteJob(job,env){
- const generatedHtml=await generateWebsite(job.userText,job.tier,env,job.assets||[]);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
+ const lateAssets=await env.SITES.get(`draft_assets_${job.chatId}`,"json")||[];
+ const assets=[...(job.assets||[]),...lateAssets].slice(0,20);
+ if(lateAssets.length)await env.SITES.delete(`draft_assets_${job.chatId}`);
+ const generatedHtml=await generateWebsite(job.userText,job.tier,env,assets);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
  const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
- await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,assets:job.assets||[],paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
+ await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,assets,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
  if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];
