@@ -562,7 +562,7 @@ async function handlePaystackWebhook(request,env){
   const event=JSON.parse(raw);
   if(!event.data?.reference)return new Response("Ignored",{status:200});
   reference=String(event.data.reference);
-  const pending=await env.SITES.get("pending_payment_"+reference,"json");
+  let pending=await env.SITES.get("pending_payment_"+reference,"json");
   if(event.event==="charge.failed"){
    if(!pending||pending.reference!==reference)return new Response("Unknown failed payment",{status:200});
    pending.status="failed";
@@ -576,10 +576,28 @@ async function handlePaystackWebhook(request,env){
    return new Response("Failure recorded",{status:200});
   }
   if(event.event!=="charge.success")return new Response("Ignored",{status:200});
-  if(!pending||pending.reference!==reference)return new Response("Unknown payment reference",{status:400});
+  // Compatibility for site/domain checkout links created before Phase 2 added pending-payment records.
+  if(!pending){
+   const legacy=event.data.metadata||{},legacyChat=String(legacy.chatId||"");
+   if(legacyChat&&legacy.siteId&&!legacy.purchaseType){
+    const legacySites=await env.SITES.get("sites_"+legacyChat,"json")||[];
+    const legacySite=legacySites.find(x=>x.siteId===String(legacy.siteId)&&!x.paid);
+    if(legacySite)pending={reference,chatId:legacyChat,type:"site",siteId:String(legacy.siteId),amountKobo:Math.round(Number(legacySite.price)*100),legacy:true};
+   }else if(legacyChat&&legacy.type==="domain"&&legacy.domain){
+    const ext=String(legacy.domain).endsWith(".com.ng")?".com.ng":String(legacy.domain).slice(String(legacy.domain).lastIndexOf("."));
+    const amount=ext===".com.ng"?25000:[".com",".net",".org",".io",".dev"].includes(ext)?20000:0;
+    if(amount)pending={reference,chatId:legacyChat,type:"domain",domain:String(legacy.domain),amountKobo:amount*100,legacy:true};
+   }
+  }
+  if(!pending||pending.reference&&pending.reference!==reference)return new Response("Unknown payment reference",{status:400});
+  if(!pending.reference)pending.reference=reference;
   const vr=await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,{headers:{Authorization:`Bearer ${env.PAYSTACK_SECRET_KEY}`,Accept:"application/json"},signal:AbortSignal.timeout(10000)}),payload=await vr.json(),v=payload?.data;
   if(!vr.ok||!payload.status||!v||v.status!=="success"||Number(v.amount)!==Number(pending.amountKobo)||String(v.currency).toUpperCase()!=="NGN"||String(v.reference)!==reference)return new Response("Payment verification failed",{status:400});
-  const m=v.metadata||{};if(String(m.chatId)!==String(pending.chatId)||String(m.purchaseType)!==String(pending.type)||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
+  const m=v.metadata||{};
+  const typeMatches=pending.legacy
+    ? (pending.type==="site"?!m.purchaseType&&String(m.siteId)===String(pending.siteId):pending.type==="domain"&&m.type==="domain"&&String(m.domain)===String(pending.domain))
+    : String(m.purchaseType)===String(pending.type);
+  if(String(m.chatId)!==String(pending.chatId)||!typeMatches||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
   await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS payment_events(reference TEXT PRIMARY KEY,chat_id TEXT NOT NULL,purchase_type TEXT NOT NULL,amount_kobo INTEGER NOT NULL,currency TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL DEFAULT 0)").run();
   const columns=await env.BLOG_DB.prepare("PRAGMA table_info(payment_events)").all();
   if(!(columns.results||[]).some(col=>col.name==="updated_at"))await env.BLOG_DB.prepare("ALTER TABLE payment_events ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0").run();
@@ -609,7 +627,8 @@ async function handlePaystackWebhook(request,env){
    }
   }else if(pending.type==="site"){
    const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.siteId),sd=await env.SITES.get(`site_${pending.siteId}`,"json");
-   if(!site||!sd||String(sd.ownerChatId)!==String(chat))throw Error("Site ownership verification failed");
+   if(!site||!sd||(sd.ownerChatId&&String(sd.ownerChatId)!==String(chat)))throw Error("Site ownership verification failed");
+   if(!sd.ownerChatId)sd.ownerChatId=String(chat);
    site.processedPaymentRefs=site.processedPaymentRefs||[];
    if(!site.processedPaymentRefs.includes(reference)){
     sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;site.processedPaymentRefs.push(reference);await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));
