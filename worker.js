@@ -201,6 +201,22 @@ async function handleCallbackQuery(query, env) {
       return;
     }
 
+    if (data.startsWith("site_switch:") || data.startsWith("site_delete:")) {
+      const siteId = data.substring(data.indexOf(":") + 1);
+      const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
+      const index = sites.findIndex(site => String(site.siteId) === siteId);
+      if (index < 0) {
+        await sendMessage(env.TELEGRAM_TOKEN, chatId, "That website is no longer in your list. Refresh with /mysites.");
+        return;
+      }
+      if (data.startsWith("site_switch:")) {
+        await handleSwitch(chatId, index + 1, env);
+      } else {
+        await handleDelete(chatId, index + 1, env);
+      }
+      return;
+    }
+
     if (data === "try_another") {
       await env.SITES.put(`domainmode_${chatId}`, "awaiting_name");
       await sendMessage(env.TELEGRAM_TOKEN, chatId,
@@ -601,16 +617,20 @@ function escapeHtml(str) {
 
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite."); return; }
+  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite."); return; }
   const activeId = await env.SITES.get(`active_${chatId}`);
   const base = "https://website-bot.bobbyjohon8585.workers.dev";
-  let list = "🌐 *MY WEBSITES*\n\n";
+  let list = "🌐 *MY WEBSITES*\\n\\n";
+  const buttons = [];
   sites.forEach((site,i) => {
     const status = site.paid ? "🟢 LIVE" : site.paymentStatus==="failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus==="pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
-    list += `*${i+1}. ${site.name || "Untitled website"}*\n   ${status}${site.siteId===activeId?"  ← CURRENT":""}\n   ${base}/site/${site.siteId}\n   ↳ /switch ${i+1} — Edit this website\n   ↳ /delete ${i+1} — Delete this website\n\n`;
+    list += `*${i+1}. ${site.name || "Untitled website"}*\\n   ${status}${site.siteId===activeId?"  ← CURRENT":""}\\n   ${base}/site/${site.siteId}\\n\\n`;
+    buttons.push([
+      { text: `✏️ Edit #${i+1}`, callback_data: `site_switch:${site.siteId}` },
+      { text: `🗑 Delete #${i+1}`, callback_data: `site_delete:${site.siteId}` }
+    ]);
   });
-  list += "Use the Switch or Delete command directly under the website you want to manage.\nDeletion asks you to confirm before anything is removed.";
-  await sendMessage(env.TELEGRAM_TOKEN,chatId,list);
+  await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, list, buttons);
 }
 async function handleSwitch(chatId,index,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
