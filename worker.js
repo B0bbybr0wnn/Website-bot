@@ -766,9 +766,8 @@ async function handleTweakRequest(chatId,userText,site,env){
    await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));
    paymentUrl=payment.authorization_url;
   }
-  await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,
-   `🔒 *Website edits are locked*\n\n*Website:* ${owned.name || "Your website"}\n*Amount:* ₦${Number(owned.price).toLocaleString()}\n\nComplete payment to unlock your website and request edits. You can use the button below anytime—no need to scroll back through the chat.`,
-   [[{text:"💳 Complete payment",url:paymentUrl}]]);
+  await sendMessage(env.TELEGRAM_TOKEN,chatId,
+   `🔒 *Website edits are locked*\n\n*Website:* ${owned.name || "Your website"}\n*Amount:* ₦${Number(owned.price).toLocaleString()}\n\n[💳 Complete payment](${paymentUrl}) to unlock your website and request edits.`);
   return;
  }
  if((owned.tweaksUsed||0)>=(owned.tweaksLimit||0)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"🔒 Your free edits have been used. Pay ₦3,000 for 5 more: /pay_tweak");return}
@@ -806,7 +805,7 @@ async function processNewSiteJob(job,env){
  sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",paymentReference:p.reference,paymentUrl:p.authorization_url,createdAt:Date.now()});
  try{await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites))}
  catch(e){await env.SITES.delete(`site_${siteId}`);await env.SITES.delete(`pending_payment_${p.reference}`);console.error("Could not save site list:",e.message);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Could not save your website order. No payment link was issued; please try again.");return}
- await sendMessageWithButtons(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\nPayment is pending verification. Tap below whenever you are ready to complete payment.\n\nUse /mysites to manage this preview.`,[[{text:"💳 Complete payment",url:p.authorization_url}]])
+ await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\n[Complete payment](${p.authorization_url}) whenever you are ready. Payment is pending verification.\n\nUse /mysites to manage this preview.`)
 }
 
 async function processTweakJob(job,env){
