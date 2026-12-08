@@ -630,6 +630,19 @@ function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+async function getWebsiteDisplayName(site, env) {
+  const stored = await env.SITES.get("site_" + site.siteId, "json");
+  const html = stored && stored.html ? stored.html : "";
+  const titleMatch = html.match(new RegExp("<title[^>]*>([\\s\\S]*?)</title>", "i"));
+  const headingMatch = html.match(new RegExp("<h1[^>]*>([\\s\\S]*?)</h1>", "i"));
+  const match = titleMatch || headingMatch;
+  if (match && match[1]) {
+    const title = match[1].replace(new RegExp("<[^>]*>", "g"), "").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim();
+    if (title) return title.substring(0, 100);
+  }
+  return site.name || "Untitled website";
+}
+
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get("sites_" + chatId, "json") || [];
   if (!sites.length) {
@@ -645,7 +658,7 @@ async function handleMySites(chatId, env) {
     const status = site.paid ? "🟢 LIVE" : site.paymentStatus === "failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus === "pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
     const current = site.siteId === activeId ? "  ← CURRENT" : "";
     lines.push(
-      (i + 1) + ". " + (site.name || "Untitled website"),
+      (i + 1) + ". " + (await getWebsiteDisplayName(site, env)),
       status + current,
       base + "/site/" + site.siteId,
       "↳ /edit" + (i + 1) + " — Edit this website",
@@ -759,7 +772,7 @@ async function releaseQueueJob(jobId, env) {
 
 async function processNewSiteJob(job,env){
  const html=await generateWebsite(job.userText,job.tier,env.GEMINI_API_KEY);if(!isCompleteHtml(html))throw Error("Gemini returned incomplete website HTML");
- const siteId=generateId(),name=job.userText.substring(0,30),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
+ const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
  await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
  if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
