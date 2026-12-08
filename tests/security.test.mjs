@@ -49,9 +49,10 @@ test("Telegram webhook secret is checked when configured", () => {
   assert.deepEqual(verifyTelegramWebhook(bad, "expected-secret"), { ok: false, configured: true });
   assert.deepEqual(verifyTelegramWebhook(bad, ""), { ok: true, configured: false });
 });
-test("only supported Telegram updates with valid IDs are accepted", () => {
+test("Telegram update envelopes require a valid update ID and safely ignore unsupported event types", () => {
   assert.equal(isValidTelegramUpdate({ update_id: 1, message: { chat: { id: 42 }, text: "/start" } }), true);
   assert.equal(isValidTelegramUpdate({ update_id: 2, callback_query: { id: "q", data: "ok", message: { chat: { id: 42 } } } }), true);
+  assert.equal(isValidTelegramUpdate({ update_id: 3, edited_message: { chat: { id: 42 }, text: "edited" } }), true);
   assert.equal(isValidTelegramUpdate({ update_id: -1, message: { chat: { id: 42 }, text: "/start" } }), false);
   assert.equal(isValidTelegramUpdate({ update_id: "1", message: { chat: { id: 42 }, text: "/start" } }), false);
   assert.equal(isValidTelegramUpdate({ message: { chat: { id: 42 } } }), false);
