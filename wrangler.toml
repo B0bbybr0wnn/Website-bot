@@ -23,3 +23,11 @@ max_retries = 3
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
