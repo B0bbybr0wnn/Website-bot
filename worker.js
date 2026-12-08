@@ -1222,7 +1222,8 @@ async function callWithFallback(geminiUrl, prompt, env, options = {}) {
       return html;
     } catch (groqError) {
       console.error("Groq fallback failed:", groqError?.message || String(groqError));
-      const unavailable = new Error("Both Gemini and Groq providers are temporarily unavailable.");
+      const groqReason = String(groqError?.message || "unknown Groq error").slice(0, 300);
+      const unavailable = new Error("Both Gemini and Groq providers are temporarily unavailable. Groq reason: " + groqReason);
       unavailable.code = "PROVIDER_UNAVAILABLE";
       unavailable.retryAfterSeconds = Math.max(300, Number(geminiError.retryAfterSeconds || 0));
       throw unavailable;
@@ -1231,13 +1232,26 @@ async function callWithFallback(geminiUrl, prompt, env, options = {}) {
 }
 
 async function callGroq(prompt, apiKey) {
+  // Groq's on-demand tier has a strict TPM budget. Reserve room for the prompt
+  // and cap output instead of requesting the model's much larger default budget.
+  const estimatedInputTokens = Math.ceil(String(prompt).length / 4);
+  const availableTokens = 7600 - estimatedInputTokens;
+  const maxCompletionTokens = Math.min(4096, availableTokens);
+  if (maxCompletionTokens < 1024) {
+    const error = new Error("Groq fallback prompt is too large for the current 8,000 TPM limit (" + estimatedInputTokens + " estimated input tokens).");
+    error.code = "GROQ_PROMPT_TOO_LARGE";
+    throw error;
+  }
+  console.log("Groq fallback request budget:", JSON.stringify({
+    estimatedInputTokens, maxCompletionTokens, estimatedTotalTokens: estimatedInputTokens + maxCompletionTokens
+  }));
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
     body: JSON.stringify({
       model: "openai/gpt-oss-120b",
       messages: [{ role: "user", content: prompt }],
-      max_completion_tokens: 65536,
+      max_completion_tokens: maxCompletionTokens,
       temperature: 0.2
     }),
     signal: AbortSignal.timeout(120000)
