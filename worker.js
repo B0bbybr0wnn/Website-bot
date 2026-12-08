@@ -9,7 +9,7 @@ export default {
     }
     const postMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)\/([a-z0-9-]+)$/i);
     if (postMatch && request.method === "GET") return await handleBlogPostPage(postMatch[1], postMatch[2], env);
-    const mediaMatch = url.pathname.match(/^\/media\/([a-f0-9]{24}\\.(?:jpg|jpeg|png|webp|gif))$/i);
+    const mediaMatch = url.pathname.match(/^\/media\/([a-f0-9]{24}\.(?:jpg|jpeg|png|webp|gif))$/i);
     if (mediaMatch && (request.method === "GET" || request.method === "HEAD")) return await handleMediaAsset(request, mediaMatch[1], env);
     const blogMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)$/);
     if (blogMatch && request.method === "GET") return await handleBlogPage(blogMatch[1], env);
