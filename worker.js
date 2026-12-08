@@ -545,9 +545,9 @@ _Reply /cancel to stop._`
 
 
 async function handleImageUpload(message, chatId, env) {
-  if (!env.ASSETS || typeof env.ASSETS.put !== "function") {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "Image uploads are being prepared. Please try again after the image-storage service is enabled.");
-    console.error("Image upload rejected: R2 ASSETS binding is not configured.");
+  if (!env.SITES || typeof env.SITES.put !== "function") {
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "Image storage is temporarily unavailable. Please try again later.");
+    console.error("Image upload rejected: SITES KV binding is not configured.");
     return;
   }
   const photo = Array.isArray(message.photo) && message.photo.length ? message.photo[message.photo.length - 1] : null;
@@ -569,8 +569,10 @@ async function handleImageUpload(message, chatId, env) {
     if (!buffer.byteLength || buffer.byteLength > 10 * 1024 * 1024) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "That image is empty or larger than 10 MB. Please send a smaller image."); return; }
     const caption = String(message.caption || "").toLowerCase();
     const purpose = /favicon|browser icon|tab icon/.test(caption) ? "favicon" : /logo|brand mark/.test(caption) ? "logo" : /hero|banner|cover|header image/.test(caption) ? "hero" : /gallery|portfolio|product/.test(caption) ? "gallery" : "reference";
-    const assetId = generateId(), extension = ext === "jpeg" ? "jpg" : ext, key = `assets/${assetId}.${extension}`;
-    await env.ASSETS.put(key, buffer, { httpMetadata: { contentType, cacheControl: "public, max-age=31536000, immutable" }, customMetadata: { ownerChatId: String(chatId), purpose, uploadedAt: String(Date.now()) } });
+    const assetId = generateId(), extension = ext === "jpeg" ? "jpg" : ext, key = `asset_${assetId}.${extension}`;
+    // Reuse the existing SITES KV namespace so image uploads work without a paid R2 bucket.
+    // KV supports binary values up to 25 MiB; uploads are capped at 10 MiB above.
+    await env.SITES.put(key, buffer, { metadata: { contentType, ownerChatId: String(chatId), purpose, uploadedAt: Date.now() } });
     const asset = { id: assetId, key, url: `https://website-bot.bobbyjohon8585.workers.dev/media/${assetId}.${extension}`, purpose, contentType, uploadedAt: Date.now() };
     const tier = await env.SITES.get(`tier_${chatId}`, "json"), awaitingPlan = await env.SITES.get(`awaiting_plan_${chatId}`), activeId = await env.SITES.get(`active_${chatId}`);
     if (tier || awaitingPlan || !activeId) {
@@ -604,14 +606,16 @@ function formatUploadedAssetBrief(assets) {
 }
 
 async function handleMediaAsset(request, key, env) {
-  if (!env.ASSETS || typeof env.ASSETS.get !== "function") return new Response("Image storage is not configured", { status: 503 });
-  const object = await env.ASSETS.get(`assets/${key}`);
-  if (!object) return new Response("Image not found", { status: 404 });
-  const headers = new Headers(); object.writeHttpMetadata(headers);
+  if (!env.SITES || typeof env.SITES.getWithMetadata !== "function") return new Response("Image storage is not configured", { status: 503 });
+  const stored = await env.SITES.getWithMetadata(`asset_${key}`, "arrayBuffer");
+  if (!stored?.value) return new Response("Image not found", { status: 404 });
+  const headers = new Headers();
+  headers.set("Content-Type", stored.metadata?.contentType || "application/octet-stream");
+  headers.set("Content-Length", String(stored.value.byteLength));
   headers.set("Cache-Control", "public, max-age=31536000, immutable");
-  headers.set("X-Content-Type-Options", "nosniff"); headers.set("Access-Control-Allow-Origin", "*");
-  headers.set("ETag", object.httpEtag);
-  return new Response(request.method === "HEAD" ? null : object.body, { status: 200, headers });
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Access-Control-Allow-Origin", "*");
+  return new Response(request.method === "HEAD" ? null : stored.value, { status: 200, headers });
 }
 
 async function handleDomainSearch(chatId,rawName,env){
