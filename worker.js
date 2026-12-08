@@ -24,7 +24,9 @@ export default {
     }
     if (request.method !== "POST") return new Response("Bot is running.", { status: 200 });
     if (url.pathname !== "/" && url.pathname !== "/webhook/telegram") return new Response("Not found", { status: 404 });
-    const auth = verifyTelegramWebhook(request, env.TELEGRAM_WEBHOOK_SECRET);
+    const storedWebhookSecret = await env.SITES.get("telegram_webhook_secret");
+    const webhookSecret = storedWebhookSecret || env.TELEGRAM_WEBHOOK_SECRET;
+    const auth = verifyTelegramWebhook(request, webhookSecret);
     if (!auth.ok) return new Response("Unauthorized", { status: 401 });
     if (!auth.configured) console.warn("TELEGRAM_WEBHOOK_SECRET is not configured; Telegram webhook requests are temporarily unauthenticated.");
     if (!env.TELEGRAM_TOKEN) return new Response("Bot is not configured", { status: 503 });
@@ -62,6 +64,48 @@ export default {
     // No-op: legacy cron trigger, safe to ignore
   }
 };
+
+async function registerSecureTelegramWebhook(chatId, env) {
+  const token = env.TELEGRAM_TOKEN;
+  if (!token) {
+    await sendMessage(token, chatId, "❌ Telegram bot token is not configured.");
+    return;
+  }
+
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const secret = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  const key = "telegram_webhook_secret";
+  const previousSecret = await env.SITES.get(key);
+  await env.SITES.put(key, secret);
+
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: "https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram",
+        secret_token: secret,
+        drop_pending_updates: false
+      }),
+      signal: AbortSignal.timeout(10000)
+    });
+    const result = await response.json();
+    if (!response.ok || !result?.ok) {
+      if (previousSecret) await env.SITES.put(key, previousSecret);
+      else await env.SITES.delete(key);
+      console.error("Telegram setWebhook failed:", result?.description || response.status);
+      await sendMessage(token, chatId, "❌ Telegram could not register the secure webhook. Your previous webhook settings have been preserved. Please try again later.");
+      return;
+    }
+    await sendMessage(token, chatId, "🔐 Secure Telegram webhook enabled successfully. WebPanda generated the secret, registered it with Telegram, and stored it securely in its private Cloudflare KV. No terminal commands or manual secret entry needed.");
+  } catch (error) {
+    if (previousSecret) await env.SITES.put(key, previousSecret);
+    else await env.SITES.delete(key);
+    console.error("Telegram webhook setup failed:", error.message);
+    await sendMessage(token, chatId, "❌ I couldn't contact Telegram to secure the webhook. Your previous webhook settings have been preserved. Please try again later.");
+  }
+}
 
 async function handleCallbackQuery(query, env) {
   try {
@@ -106,6 +150,15 @@ async function handleUpdate(update, env) {
     const chatId = update.message.chat.id;
     const userText = update.message.text;
     const lower = userText.toLowerCase().trim();
+
+    if (userText === "/securewebhook") {
+      if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
+        await sendMessage(env.TELEGRAM_TOKEN, chatId, "Not authorized.");
+        return;
+      }
+      await registerSecureTelegramWebhook(chatId, env);
+      return;
+    }
 
     if (userText.startsWith("/reply ")) {
       if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
