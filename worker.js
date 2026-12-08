@@ -58,6 +58,24 @@ export default {
         } catch (err) { await releaseQueueJob(jobId, env); throw err; }
       } catch (err) {
         console.error("Queue job error:", err.message);
+        if (err?.code === "GROQ_RATE_LIMIT") {
+          try {
+            const delaySeconds = Math.min(300, Math.max(15, Number(err.retryAfterSeconds || 30)));
+            const noticeKey = `groq_rate_notice_${jobId}`;
+            if (!await env.SITES.get(noticeKey)) {
+              await sendMessage(env.TELEGRAM_TOKEN, job.chatId, `⏳ The AI service is busy right now. Your edit is safely queued and will retry automatically in about ${delaySeconds} seconds. You don't need to send it again.`);
+              await env.SITES.put(noticeKey, "sent", { expirationTtl: 3600 });
+            }
+            await releaseQueueJob(jobId, env);
+            await env.JOB_QUEUE.send(job, { delaySeconds });
+            message.ack();
+            continue;
+          } catch (retryError) {
+            console.error("Could not reschedule Groq rate-limited job:", retryError.message);
+            message.retry({ delaySeconds: 30 });
+            continue;
+          }
+        }
         if (err?.code === "GEMINI_DAILY_QUOTA" || err?.code === "PROVIDER_UNAVAILABLE") {
           try {
             const noticeKey = `gemini_quota_notice_${jobId}`;
@@ -1182,7 +1200,7 @@ function buildEditContext(html, request) {
   let context = "";
   for (const w of windows) {
     const piece = source.slice(w.start, w.end);
-    if (context.length + piece.length <= 14500) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
+    if (context.length + piece.length <= 6000) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
   }
   return context;
 }
@@ -1206,8 +1224,8 @@ Rules:
 - Do not add fake links, fake backend behavior, or placeholder functionality.
 - Return valid JSON only. No markdown or explanation.`;
   const estimatedInputTokens = Math.ceil(prompt.length / 4);
-  const maxCompletionTokens = Math.min(3000, 7600 - estimatedInputTokens);
-  if (maxCompletionTokens < 700) { const error = new Error("Groq edit patch context is too large for the current 8,000 TPM limit."); error.code = "GROQ_PROMPT_TOO_LARGE"; throw error; }
+  const maxCompletionTokens = Math.min(900, 7600 - estimatedInputTokens);
+  if (maxCompletionTokens < 500) { const error = new Error("Groq edit patch context is too large for the current 8,000 TPM limit."); error.code = "GROQ_PROMPT_TOO_LARGE"; throw error; }
   console.log("Groq targeted edit budget:", JSON.stringify({ originalHtmlChars: currentHtml.length, contextChars: context.length, promptChars: prompt.length, estimatedInputTokens, maxCompletionTokens }));
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
@@ -1215,7 +1233,18 @@ Rules:
     signal: AbortSignal.timeout(120000)
   });
   let data; try { data = await response.json(); } catch (_) { data = {}; }
-  if (!response.ok) throw new Error("Groq patch API error: " + String(data.error && data.error.message || "HTTP " + response.status).slice(0,250));
+  if (!response.ok) {
+    const detail = String(data.error && data.error.message || "HTTP " + response.status);
+    if (response.status === 429 || /rate limit reached|tokens per minute|TPM/i.test(detail)) {
+      const retryMatch = detail.match(/try again in\\s+([\\d.]+)s/i);
+      const headerRetry = Number(response.headers.get("retry-after") || 0);
+      const rateError = new Error("Groq rate limit reached: " + detail.slice(0,220));
+      rateError.code = "GROQ_RATE_LIMIT";
+      rateError.retryAfterSeconds = Math.ceil(headerRetry || (retryMatch ? Number(retryMatch[1]) : 30));
+      throw rateError;
+    }
+    throw new Error("Groq patch API error: " + detail.slice(0,250));
+  }
   let raw = String(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || "").trim();
   raw = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   let parsed; try { parsed = JSON.parse(raw); } catch (_) { throw new Error("Groq returned invalid edit patch JSON"); }
