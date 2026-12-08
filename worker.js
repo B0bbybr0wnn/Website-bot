@@ -816,7 +816,12 @@ async function processTweakJob(job,env){
  const updated=await generateTweak(data.html,job.userText,env.GEMINI_API_KEY);if(!isCompleteHtml(updated))throw Error("Gemini returned incomplete tweaked HTML");
  const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${job.siteId}`);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
  owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
- await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Changes applied!\n${base}/site/${job.siteId}\n\n${Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed)} edits remaining.`)
+ const remaining=Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed);
+ const siteNumber=sites.findIndex(site=>String(site.siteId)===String(job.siteId))+1;
+ let message=`✅ Changes applied!\n${base}/site/${job.siteId}\n\n${remaining} ${remaining===1?"edit":"edits"} remaining.`;
+ if(remaining>0&&siteNumber>0)message+=`\n\n✏️ Want to make another change to this website?\nSend /edit${siteNumber} and describe what you'd like to change.`;
+ else if(remaining===0)message+=`\n\nYou have used all your free edits. Use /pay_tweak to unlock more edits.`;
+ await sendMessage(env.TELEGRAM_TOKEN,job.chatId,message);
 }
 
 async function handlePaystackWebhook(request,env){
