@@ -613,7 +613,7 @@ function escapeHtml(str) {
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get("sites_" + chatId, "json") || [];
   if (!sites.length) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite.");
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite.");
     return;
   }
   const activeId = await env.SITES.get("active_" + chatId);
@@ -627,13 +627,16 @@ async function handleMySites(chatId, env) {
       (i + 1) + ". " + (site.name || "Untitled website"),
       "   " + status + current,
       "   " + base + "/site/" + site.siteId,
-      "   ↳ /switch " + (i + 1) + " — Edit this website",
-      "   ↳ /delete " + (i + 1) + " — Delete this website",
       ""
     );
   }
-  lines.push("Send /switch N to edit or /delete N to delete a website. Deletion asks you to confirm first.");
-  await sendMessage(env.TELEGRAM_TOKEN, chatId, lines.join("\n"));
+  lines.push("Tap Edit or Delete beside the website you want to manage.");
+  const buttons = sites.slice(0, 50).map((site, i) => [
+    { text: "✏️ Edit " + (i + 1), callback_data: "site_switch:" + site.siteId },
+    { text: "🗑 Delete " + (i + 1), callback_data: "site_delete:" + site.siteId }
+  ]);
+  if (sites.length > 50) lines.push("", "Showing actions for the first 50 websites.");
+  await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, lines.join("\\n"), buttons);
 }
 async function handleSwitch(chatId,index,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
