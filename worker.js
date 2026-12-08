@@ -344,17 +344,23 @@ _Reply /cancel to stop._`
       return;
     }
 
-    if (userText.startsWith("/switch ")) {
-      const parts = userText.trim().split(/\s+/);
-      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /switch followed by a website number."); return; }
-      await handleSwitch(chatId, Number(parts[1]), env);
+    const switchMatch = userText.trim().match(/^\/switch(?:@[A-Za-z0-9_]+)?\s+(\d+)$/i);
+    if (switchMatch) {
+      await handleSwitch(chatId, Number(switchMatch[1]), env);
+      return;
+    }
+    if (/^\/switch(?:@[A-Za-z0-9_]+)?(?:\s*)$/i.test(userText.trim())) {
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /switch followed by a website number.");
       return;
     }
 
-    if (userText.startsWith("/delete ")) {
-      const parts = userText.trim().split(/\s+/);
-      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number."); return; }
-      await handleDelete(chatId, Number(parts[1]), env);
+    const deleteMatch = userText.trim().match(/^\/delete(?:@[A-Za-z0-9_]+)?\s+(\d+)$/i);
+    if (deleteMatch) {
+      await handleDelete(chatId, Number(deleteMatch[1]), env);
+      return;
+    }
+    if (/^\/delete(?:@[A-Za-z0-9_]+)?(?:\s*)$/i.test(userText.trim())) {
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number.");
       return;
     }
     if (userText === "/confirmdelete") { await confirmDeleteWebsite(chatId, env); return; }
@@ -893,10 +899,12 @@ function generateId() {
 }
 
 async function sendMessage(token, chatId, text) {
+  // Normalize escaped newline sequences so Telegram always receives real line breaks.
+  const messageText = String(text).replace(/\\\\n/g, "\\n");
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "Markdown", disable_web_page_preview: true })
+    body: JSON.stringify({ chat_id: chatId, text: messageText, parse_mode: "Markdown", disable_web_page_preview: true })
   });
 }
 
