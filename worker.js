@@ -177,6 +177,30 @@ async function handleCallbackQuery(query, env) {
     const chatId = query.message?.chat?.id;
     if (chatId == null || !data) return;
 
+    const planOptions = {
+      select_starter: { tier: "Starter", price: 50000, emoji: "🟩" },
+      select_business: { tier: "Business", price: 85000, emoji: "🟦" },
+      select_complex: { tier: "Complex", price: 180000, emoji: "🟪" }
+    };
+    const selectedPlan = planOptions[data];
+    if (selectedPlan) {
+      await env.SITES.put(`tier_${chatId}`, JSON.stringify({
+        tier: selectedPlan.tier,
+        price: selectedPlan.price
+      }));
+      await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/editMessageText`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          message_id: query.message.message_id,
+          text: `✅ *${selectedPlan.tier} plan selected* — ₦${selectedPlan.price.toLocaleString()}\\n\\nNow send one message describing the website you want: its name, purpose, audience, sections/pages, preferred style, colours, and any features you need.\\n\\n_Reply /cancel to stop._`,
+          parse_mode: "Markdown"
+        })
+      });
+      return;
+    }
+
     if (data === "try_another") {
       await env.SITES.put(`domainmode_${chatId}`, "awaiting_name");
       await sendMessage(env.TELEGRAM_TOKEN, chatId,
@@ -264,8 +288,15 @@ async function handleUpdate(update, env) {
 
     if (userText === "/newsite") {
       await env.SITES.delete(`tier_${chatId}`);
-      await sendMessage(env.TELEGRAM_TOKEN, chatId,
-        `➕ *New Website*\n\n🟢 *Starter* — ₦50,000\n🔵 *Business* — ₦85,000\n🟣 *Complex* — ₦180,000\n\nReply with exactly one plan name: *starter*, *business*, or *complex*.\n\nAfter selecting, send your website brief in your next message.\n/cancel — Cancel this setup.`
+      await sendMessageWithButtons(
+        env.TELEGRAM_TOKEN,
+        chatId,
+        `➕ *New Website*\n\nChoose a plan by tapping one of the buttons below.\n\nAfter selecting, send your website brief in your next message.\n/cancel — Cancel this setup.`,
+        [
+          [{ text: "🟩 Starter — ₦50,000", callback_data: "select_starter" }],
+          [{ text: "🟦 Business — ₦85,000", callback_data: "select_business" }],
+          [{ text: "🟪 Complex — ₦180,000", callback_data: "select_complex" }]
+        ]
       );
       return;
     }
