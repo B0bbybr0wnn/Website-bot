@@ -539,7 +539,7 @@ async function processTweakJob(job,env){
 }
 
 async function handlePaystackWebhook(request,env){
- let reference=null,claimed=false;
+ let reference=null;
  try{
   const raw=await request.text(),sig=request.headers.get("x-paystack-signature")||"",enc=new TextEncoder(),key=await crypto.subtle.importKey("raw",enc.encode(env.PAYSTACK_SECRET_KEY),{name:"HMAC",hash:"SHA-512"},false,["sign"]);
   const digest=await crypto.subtle.sign("HMAC",key,enc.encode(raw)),expected=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
@@ -549,15 +549,21 @@ async function handlePaystackWebhook(request,env){
   const vr=await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,{headers:{Authorization:`Bearer ${env.PAYSTACK_SECRET_KEY}`,Accept:"application/json"},signal:AbortSignal.timeout(10000)}),payload=await vr.json(),v=payload?.data;
   if(!vr.ok||!payload.status||!v||v.status!=="success"||Number(v.amount)!==Number(pending.amountKobo)||String(v.currency).toUpperCase()!=="NGN"||String(v.reference)!==reference)return new Response("Payment verification failed",{status:400});
   const m=v.metadata||{};if(String(m.chatId)!==String(pending.chatId)||String(m.purchaseType)!==String(pending.type)||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
-  await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS payment_events(reference TEXT PRIMARY KEY,chat_id TEXT NOT NULL,purchase_type TEXT NOT NULL,amount_kobo INTEGER NOT NULL,currency TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL)").run();
-  const claim=await env.BLOG_DB.prepare("INSERT OR IGNORE INTO payment_events(reference,chat_id,purchase_type,amount_kobo,currency,status,created_at) VALUES(?,?,?,?,?,'processing',?)").bind(reference,String(pending.chatId),pending.type,Number(pending.amountKobo),"NGN",Date.now()).run();
+  await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS payment_events(reference TEXT PRIMARY KEY,chat_id TEXT NOT NULL,purchase_type TEXT NOT NULL,amount_kobo INTEGER NOT NULL,currency TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL DEFAULT 0)").run();
+  const columns=await env.BLOG_DB.prepare("PRAGMA table_info(payment_events)").all();
+  if(!(columns.results||[]).some(col=>col.name==="updated_at"))await env.BLOG_DB.prepare("ALTER TABLE payment_events ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0").run();
+  const now=Date.now();
+  const claim=await env.BLOG_DB.prepare("INSERT OR IGNORE INTO payment_events(reference,chat_id,purchase_type,amount_kobo,currency,status,created_at,updated_at) VALUES(?,?,?,?,?,'processing',?,?)").bind(reference,String(pending.chatId),pending.type,Number(pending.amountKobo),"NGN",now,now).run();
   if(!claim.meta)throw Error("Payment idempotency ledger did not return metadata");
   if(Number(claim.meta.changes)!==1){
-   const prior=await env.BLOG_DB.prepare("SELECT status FROM payment_events WHERE reference=?").bind(reference).first();
+   const prior=await env.BLOG_DB.prepare("SELECT status,updated_at FROM payment_events WHERE reference=?").bind(reference).first();
    if(prior?.status==="processed")return new Response("Already processed",{status:200});
    if(prior?.status!=="processing")return new Response("Payment is awaiting reconciliation",{status:503});
+   if(now-Number(prior.updated_at||0)<120000)return new Response("Payment fulfillment is already in progress",{status:503});
+   const takeover=await env.BLOG_DB.prepare("UPDATE payment_events SET updated_at=? WHERE reference=? AND status='processing' AND updated_at=?").bind(now,reference,Number(prior.updated_at||0)).run();
+   if(!takeover.meta||Number(takeover.meta.changes)!==1)return new Response("Payment fulfillment is already in progress",{status:503});
   }
-  claimed=true;const chat=pending.chatId;
+  const chat=pending.chatId;
   if(pending.type==="tweak"){
    const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.targetSiteId&&x.paid===true);if(!site)throw Error("Tweak target ownership check failed");
    site.processedPaymentRefs=site.processedPaymentRefs||[];
@@ -580,7 +586,7 @@ async function handlePaystackWebhook(request,env){
    await env.SITES.put(`active_${chat}`,pending.siteId);
    const base="https://website-bot.bobbyjohon8585.workers.dev";let msg=`🎉 *Payment confirmed — your site is live!*\n\n🔗 ${base}/site/${pending.siteId}\n`;if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
   }else throw Error("Unsupported payment type");
-  await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed' WHERE reference=?").bind(reference).run();await env.SITES.delete(`pending_payment_${reference}`);return new Response("OK",{status:200});
+  await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed',updated_at=? WHERE reference=?").bind(Date.now(),reference).run();await env.SITES.delete(`pending_payment_${reference}`);return new Response("OK",{status:200});
  }catch(e){console.error("Webhook processing error:",e.message);return new Response("Webhook processing failed",{status:500})}
 }
 function constantTimeEqual(a,b){if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
