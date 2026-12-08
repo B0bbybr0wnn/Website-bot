@@ -767,7 +767,7 @@ async function handleTweakRequest(chatId,userText,site,env){
    paymentUrl=payment.authorization_url;
   }
   await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,
-   `🔒 *Website edits are locked*\\n\\n*Website:* ${owned.name || "Your website"}\\n*Amount:* ₦${Number(owned.price).toLocaleString()}\\n\\nComplete payment to unlock your website and request edits. You can use the button below anytime—no need to scroll back through the chat.`,
+   `🔒 *Website edits are locked*\n\n*Website:* ${owned.name || "Your website"}\n*Amount:* ₦${Number(owned.price).toLocaleString()}\n\nComplete payment to unlock your website and request edits. You can use the button below anytime—no need to scroll back through the chat.`,
    [[{text:"💳 Complete payment",url:paymentUrl}]]);
   return;
  }
