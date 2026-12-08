@@ -544,8 +544,24 @@ async function handlePaystackWebhook(request,env){
   const raw=await request.text(),sig=request.headers.get("x-paystack-signature")||"",enc=new TextEncoder(),key=await crypto.subtle.importKey("raw",enc.encode(env.PAYSTACK_SECRET_KEY),{name:"HMAC",hash:"SHA-512"},false,["sign"]);
   const digest=await crypto.subtle.sign("HMAC",key,enc.encode(raw)),expected=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
   if(!constantTimeEqual(expected,sig.toLowerCase()))return new Response("Invalid signature",{status:401});
-  const event=JSON.parse(raw);if(event.event!=="charge.success"||!event.data?.reference)return new Response("Ignored",{status:200});reference=String(event.data.reference);
-  const pending=await env.SITES.get(`pending_payment_${reference}`,"json");if(!pending||pending.reference!==reference)return new Response("Unknown payment reference",{status:400});
+  const event=JSON.parse(raw);
+  if(!event.data?.reference)return new Response("Ignored",{status:200});
+  reference=String(event.data.reference);
+  const pending=await env.SITES.get("pending_payment_"+reference,"json");
+  if(event.event==="charge.failed"){
+   if(!pending||pending.reference!==reference)return new Response("Unknown failed payment",{status:200});
+   pending.status="failed";
+   await env.SITES.put("pending_payment_"+reference,JSON.stringify(pending),{expirationTtl:2592000});
+   if(pending.type==="site"){
+    const sites=await env.SITES.get("sites_"+pending.chatId,"json")||[];
+    const site=sites.find(x=>x.siteId===pending.siteId);
+    if(site&&!site.paid){site.paymentStatus="failed";await env.SITES.put("sites_"+pending.chatId,JSON.stringify(sites));}
+   }
+   await sendMessage(env.TELEGRAM_TOKEN,pending.chatId,"Paystack reported that this payment did not complete. Your website has not been activated and no extra edits or domain order were added. Check your payment status before trying again; contact /support if you were debited.");
+   return new Response("Failure recorded",{status:200});
+  }
+  if(event.event!=="charge.success")return new Response("Ignored",{status:200});
+  if(!pending||pending.reference!==reference)return new Response("Unknown payment reference",{status:400});
   const vr=await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,{headers:{Authorization:`Bearer ${env.PAYSTACK_SECRET_KEY}`,Accept:"application/json"},signal:AbortSignal.timeout(10000)}),payload=await vr.json(),v=payload?.data;
   if(!vr.ok||!payload.status||!v||v.status!=="success"||Number(v.amount)!==Number(pending.amountKobo)||String(v.currency).toUpperCase()!=="NGN"||String(v.reference)!==reference)return new Response("Payment verification failed",{status:400});
   const m=v.metadata||{};if(String(m.chatId)!==String(pending.chatId)||String(m.purchaseType)!==String(pending.type)||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
@@ -586,7 +602,10 @@ async function handlePaystackWebhook(request,env){
    await env.SITES.put(`active_${chat}`,pending.siteId);
    const base="https://website-bot.bobbyjohon8585.workers.dev";let msg=`🎉 *Payment confirmed — your site is live!*\n\n🔗 ${base}/site/${pending.siteId}\n`;if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
   }else throw Error("Unsupported payment type");
-  await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed',updated_at=? WHERE reference=?").bind(Date.now(),reference).run();await env.SITES.delete(`pending_payment_${reference}`);return new Response("OK",{status:200});
+  await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed',updated_at=? WHERE reference=?").bind(Date.now(),reference).run();
+  pending.status="processed";
+  await env.SITES.put("pending_payment_"+reference,JSON.stringify(pending),{expirationTtl:2592000});
+  return new Response("OK",{status:200});
  }catch(e){console.error("Webhook processing error:",e.message);return new Response("Webhook processing failed",{status:500})}
 }
 function constantTimeEqual(a,b){if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
