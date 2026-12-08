@@ -814,7 +814,7 @@ async function handleTweakRequest(chatId,userText,site,env){
    `🔒 *Website edits are locked*\n\n*Website:* ${owned.name || "Your website"}\n*Amount:* ₦${Number(owned.price).toLocaleString()}\n\n[💳 Complete payment](${paymentUrl}) to unlock your website and request edits.`);
   return;
  }
- if((owned.tweaksUsed||0)>=(owned.tweaksLimit||0)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"🔒 Your free edits have been used. Pay ₦3,000 for 5 more: /pay_tweak");return}
+ if((owned.tweaksUsed||0)>=(owned.tweaksLimit||0)){await env.SITES.put(`pending_edit_${chatId}_${owned.siteId}`,String(userText),{expirationTtl:604800});await sendMessage(env.TELEGRAM_TOKEN,chatId,"🔒 Your edit request has been saved. Pay ₦3,000 for 5 more edits with /pay_tweak and I will apply this request automatically.");return}
  const jobId=generateId();
  console.log("Website edit queue send starting.", { chatId: String(chatId), siteId: owned.siteId, jobId, tweaksUsed: owned.tweaksUsed || 0, tweaksLimit: owned.tweaksLimit || 0 });
  await env.JOB_QUEUE.send({jobId,chatId,userText,siteId:owned.siteId,isTweak:true,createdAt:Date.now()});
@@ -939,7 +939,15 @@ async function handlePaystackWebhook(request,env){
    const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.targetSiteId&&x.paid===true);if(!site)throw Error("Tweak target ownership check failed");
    site.processedPaymentRefs=site.processedPaymentRefs||[];
    if(!site.processedPaymentRefs.includes(reference)){site.tweaksLimit=Math.max(0,Number(site.tweaksLimit)||0)+5;site.processedPaymentRefs.push(reference);await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));}
-   await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed. 5 additional edits unlocked for *${site.name}*.`);
+   const pendingEditKey=`pending_edit_${chat}_${site.siteId}`;
+   const savedEdit=await env.SITES.get(pendingEditKey);
+   if(savedEdit){
+    await env.JOB_QUEUE.send({jobId:`paid-tweak-${reference}`,chatId:chat,userText:savedEdit,siteId:site.siteId,isTweak:true,createdAt:Date.now()});
+    await env.SITES.delete(pendingEditKey);
+    await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed. 5 additional edits unlocked for *${site.name}*.\n\n⏳ Your saved edit request is now being applied.`);
+   }else{
+    await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed. 5 additional edits unlocked for *${site.name}*. Send your edit request whenever you are ready.`);
+   }
   }else if(pending.type==="domain"){
    const orderKey=`domain_order_${reference}`,existingOrder=await env.SITES.get(orderKey);
    if(!existingOrder){
