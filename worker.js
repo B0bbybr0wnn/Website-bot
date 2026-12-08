@@ -297,12 +297,16 @@ async function handleUpdate(update, env) {
     }
 
     const domainMode = await env.SITES.get(`domainmode_${chatId}`);
-    if (domainMode === "awaiting_name") {
+    // While waiting for a domain name, only treat ordinary text as a domain.
+    // Slash commands must remain usable so users can cancel or switch tasks.
+    if (domainMode === "awaiting_name" && !userText.trim().startsWith("/")) {
       await handleDomainSearch(chatId, userText, env);
       return;
     }
 
     if (userText === "/newsite") {
+      // Starting a new website must exit any unfinished domain-search flow.
+      await env.SITES.delete(`domainmode_${chatId}`);
       await env.SITES.delete(`tier_${chatId}`);
       await env.SITES.put(`awaiting_plan_${chatId}`, "1", { expirationTtl: 1800 });
       await sendMessage(env.TELEGRAM_TOKEN, chatId,
@@ -382,10 +386,13 @@ _Reply /cancel to stop._`
     }
 
     if (userText === "/cancel") {
-      await env.SITES.delete(`domainmode_${chatId}`);
-      await env.SITES.delete(`tier_${chatId}`);
-      await env.SITES.delete(`awaiting_plan_${chatId}`);
-      await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Setup cancelled. Send /newsite whenever you're ready to start again.`);
+      // Clear every active setup flow so the next message is not misread.
+      await Promise.all([
+        env.SITES.delete(`domainmode_${chatId}`),
+        env.SITES.delete(`tier_${chatId}`),
+        env.SITES.delete(`awaiting_plan_${chatId}`)
+      ]);
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Cancelled. Your current setup/search has been stopped. You can choose another option from the menu or send /newsite to start again.`);
       return;
     }
 
