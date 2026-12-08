@@ -998,9 +998,10 @@ async function processTweakJob(job,env){
  if(job.isAssetOnly){
   const updated=ensureUploadedAssetsApplied(data.html,data.assets||[],job.assetPurpose);
   const base="https://website-bot.bobbyjohon8585.workers.dev";
-  if(updated!==data.html){data.html=updated;await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));}
+  const changed=updated!==data.html;
+  if(changed){data.html=updated;await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));}
   const label=job.assetPurpose?({logo:"logo",favicon:"favicon",hero:"hero image",gallery:"gallery images"})[job.assetPurpose]:"saved images";
-  const status=updated===data.html?"already present on":"applied to";
+  const status=changed?"applied to":"already present on";
   await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"✅ Your "+label+" are "+status+" your website. No edit credit was used.\\n"+base+"/site/"+job.siteId);
   return;
  }
