@@ -1,4 +1,4 @@
-import { constantTimeEqual, getSecurityHeaders, verifyTelegramWebhook, isValidTelegramUpdate } from "./security.mjs";
+import { constantTimeEqual, verifyTelegramWebhook, isValidTelegramUpdate } from "./security.mjs";
 
 export default {
   async fetch(request, env, ctx) {
@@ -14,20 +14,20 @@ export default {
     const siteMatch = url.pathname.match(/^\/site\/([a-zA-Z0-9]+)$/);
     if (siteMatch && request.method === "GET") {
       const siteId = siteMatch[1], data = await env.SITES.get(`site_${siteId}`, "json");
-      if (!data || typeof data.html !== "string") return new Response("Site not found", { status: 404, headers: getSecurityHeaders("default") });
+      if (!data || typeof data.html !== "string") return new Response("Site not found", { status: 404 });
       let html = data.html;
       if (!data.paid) {
         const banner = `<div style="position:fixed;top:0;left:0;right:0;background:#ff6b00;color:white;padding:10px;text-align:center;font-family:sans-serif;font-weight:bold;font-size:14px;z-index:99999;box-shadow:0 2px 8px rgba(0,0,0,0.2);">🔒 PREVIEW MODE — Pay to unlock your full website</div><div style="position:fixed;bottom:0;left:0;right:0;background:#ff6b00;color:white;padding:10px;text-align:center;font-family:sans-serif;font-weight:bold;font-size:14px;z-index:99999;box-shadow:0 -2px 8px rgba(0,0,0,0.2);">🔒 PREVIEW MODE — Pay to unlock your full website</div>`;
         html = html.replace(/<body([^>]*)>/i, `<body$1>${banner}`);
       }
-      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", ...getSecurityHeaders("site"), "Cache-Control": "no-store" } });
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
     }
-    if (request.method !== "POST") return new Response("Bot is running.", { status: 200, headers: getSecurityHeaders("default") });
-    if (url.pathname !== "/" && url.pathname !== "/webhook/telegram") return new Response("Not found", { status: 404, headers: getSecurityHeaders("default") });
+    if (request.method !== "POST") return new Response("Bot is running.", { status: 200 });
+    if (url.pathname !== "/" && url.pathname !== "/webhook/telegram") return new Response("Not found", { status: 404 });
     const auth = verifyTelegramWebhook(request, env.TELEGRAM_WEBHOOK_SECRET);
-    if (!auth.ok) return new Response("Unauthorized", { status: 401, headers: getSecurityHeaders("default") });
+    if (!auth.ok) return new Response("Unauthorized", { status: 401 });
     if (!auth.configured) console.warn("TELEGRAM_WEBHOOK_SECRET is not configured; Telegram webhook requests are temporarily unauthenticated.");
-    if (!env.TELEGRAM_TOKEN) return new Response("Bot is not configured", { status: 503, headers: getSecurityHeaders("default") });
+    if (!env.TELEGRAM_TOKEN) return new Response("Bot is not configured", { status: 503 });
     if (Number(request.headers.get("content-length") || 0) > 1048576) return new Response("Payload too large", { status: 413 });
     const raw = await request.text();
     if (raw.length > 1048576) return new Response("Payload too large", { status: 413 });
@@ -39,7 +39,7 @@ export default {
     if (update.callback_query) await handleCallbackQuery(update.callback_query, env);
     else await handleUpdate(update, env);
     if (updateKey) await env.SITES.put(updateKey, "done", { expirationTtl: 86400 });
-    return new Response("OK", { status: 200, headers: getSecurityHeaders("default") });
+    return new Response("OK", { status: 200 });
   },
   async queue(batch, env) {
     for (const message of batch.messages) {
@@ -421,7 +421,7 @@ async function handleBlogPostPage(siteId,slug,env){
  try{const p=await env.BLOG_DB.prepare("SELECT title,slug,body,created_at FROM posts WHERE site_id=? AND slug=? LIMIT 1").bind(siteId,slug).first();if(!p)return new Response("Post not found",{status:404});
  const date=new Date(p.created_at).toLocaleDateString(),body=escapeHtml(p.body).replace(/\r?\n/g,"<br>");
  const html=`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="${escapeHtml(String(p.body).slice(0,155))}"><title>${escapeHtml(p.title)} | Blog</title><style>*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;max-width:760px;margin:auto;padding:clamp(24px,6vw,64px) 20px;background:#fafafa;color:#202124;line-height:1.75}.back{display:inline-block;margin-bottom:32px;color:#d95d00;text-decoration:none;font-weight:600}article{background:#fff;padding:clamp(24px,5vw,48px);border:1px solid #eee;border-radius:18px}h1{font-size:clamp(30px,6vw,46px);line-height:1.12;letter-spacing:-.04em;margin:0 0 14px}time{color:#777;font-size:14px}.content{margin-top:30px;overflow-wrap:anywhere}</style></head><body><a class="back" href="/blog/${siteId}">← All posts</a><article><h1>${escapeHtml(p.title)}</h1><time>${date}</time><div class="content">${body}</div></article></body></html>`;
- return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8",...getSecurityHeaders("blog")}})}catch(e){console.error("Blog post page:",e.message);return new Response("Blog error",{status:500,headers:getSecurityHeaders("default")})}
+ return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8",}})}catch(e){console.error("Blog post page:",e.message);return new Response("Blog error",{status:500})}
 }
 async function handleBlogPage(siteId, env) {
   try {
@@ -443,7 +443,7 @@ async function handleBlogPage(siteId, env) {
 h1 { font-size: 36px; margin-bottom: 40px; border-bottom: 3px solid #ff6b00; padding-bottom: 12px; display: inline-block; }</style></head>
 <body><h1>Blog</h1>${postsHtml}</body></html>`;
 
-    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", ...getSecurityHeaders("blog") } });
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8",  } });
   } catch (err) {
     return new Response("Blog error", { status: 500 });
   }
