@@ -57,7 +57,7 @@ export default {
         } catch (err) { await releaseQueueJob(jobId, env); throw err; }
       } catch (err) {
         console.error("Queue job error:", err.message);
-        if (err?.code === "GEMINI_DAILY_QUOTA") {
+        if (err?.code === "GEMINI_DAILY_QUOTA" || err?.code === "PROVIDER_UNAVAILABLE") {
           try {
             const noticeKey = `gemini_quota_notice_${jobId}`;
             if (!await env.SITES.get(noticeKey)) {
@@ -834,7 +834,7 @@ async function releaseQueueJob(jobId, env) {
 }
 
 async function processNewSiteJob(job,env){
- const html=await generateWebsite(job.userText,job.tier,env.GEMINI_API_KEY);if(!isCompleteHtml(html))throw Error("Gemini returned incomplete website HTML");
+ const html=await generateWebsite(job.userText,job.tier,env);if(!isCompleteHtml(html))throw Error("AI provider returned incomplete website HTML");
  const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
  await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
@@ -849,7 +849,7 @@ async function processNewSiteJob(job,env){
 async function processTweakJob(job,env){
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[],owned=sites.find(x=>x.siteId===job.siteId&&x.paid===true),data=await env.SITES.get(`site_${job.siteId}`,"json");
  if(!owned||!data||String(data.ownerChatId||job.chatId)!==String(job.chatId))throw Error("Site not found or ownership check failed");
- const updated=await generateTweak(data.html,job.userText,env.GEMINI_API_KEY);if(!isCompleteHtml(updated))throw Error("Gemini returned incomplete tweaked HTML");
+ const updated=await generateTweak(data.html,job.userText,env);if(!isCompleteHtml(updated))throw Error("AI provider returned incomplete tweaked HTML");
  const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${job.siteId}`);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
  owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
  const remaining=Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed);
@@ -1011,7 +1011,7 @@ async function sendMessage(token, chatId, text) {
   });
 }
 
-async function generateWebsite(userPrompt, tier, apiKey) {
+async function generateWebsite(userPrompt, tier, env) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
   const tierInstructions = {
     "Starter": "Build one excellent, focused, conversion-oriented page. Include a clear hero, value proposition, relevant sections, proof only when supplied, and a strong contact or conversion action.",
@@ -1039,10 +1039,10 @@ If the user's brief requests a blog, news, articles, posts, updates, magazine, j
 OUTPUT CONTRACT:
 Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. No markdown, explanations, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit sections or truncate the document.`;
 
-  return await callGemini(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt);
+  return await callWithFallback(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt, env);
 }
 
-async function generateTweak(currentHtml, tweakRequest, apiKey) {
+async function generateTweak(currentHtml, tweakRequest, env) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
   const prompt = `You are editing an existing customer website. Apply the requested change carefully while preserving all unrelated design, content, layout, working features, links, forms, navigation, responsive behavior, and existing integrations.
 
@@ -1059,7 +1059,7 @@ IMPORTANT:
 
 EXISTING WEBSITE HTML:
 ${currentHtml}`;
-  return await callGemini(url, prompt, { compactOnRetry: true });
+  return await callWithFallback(url, prompt, env, { compactOnRetry: true });
 }
 
 function isCompleteHtml(value) {
@@ -1134,6 +1134,7 @@ async function callGemini(url, prompt, options = {}) {
       }
       break;
     } catch (err) {
+      if (err?.code === "GEMINI_DAILY_QUOTA") throw err;
       lastReason = err?.message || "request failed";
       console.error("Gemini request failed:", JSON.stringify({ reason: lastReason, attempt: attempt + 1, maxAttempts }));
       if (attempt < maxAttempts - 1) {
@@ -1143,5 +1144,57 @@ async function callGemini(url, prompt, options = {}) {
     }
   }
   console.error("Gemini generation exhausted retries:", lastReason);
-  return "⏳ *WebPanda is busy right now.* Please try again in a minute.";
+  const unavailable = new Error("Gemini provider unavailable: " + String(lastReason).slice(0, 300));
+  unavailable.code = "PROVIDER_UNAVAILABLE";
+  unavailable.retryAfterSeconds = 300;
+  throw unavailable;
+}
+
+async function callWithFallback(geminiUrl, prompt, env, options = {}) {
+  try {
+    return await callGemini(geminiUrl, prompt, options);
+  } catch (geminiError) {
+    const retryable = geminiError?.code === "GEMINI_DAILY_QUOTA" || geminiError?.code === "PROVIDER_UNAVAILABLE";
+    if (!retryable || !env.GROQ_API_KEY) throw geminiError;
+    console.warn("Gemini unavailable; attempting Groq fallback.", { reason: geminiError.code });
+    try {
+      const html = await callGroq(prompt, env.GROQ_API_KEY);
+      if (!isCompleteHtml(html)) throw new Error("Groq returned incomplete HTML");
+      console.log("Groq fallback completed successfully.");
+      return html;
+    } catch (groqError) {
+      console.error("Groq fallback failed:", groqError?.message || String(groqError));
+      const unavailable = new Error("Both Gemini and Groq providers are temporarily unavailable.");
+      unavailable.code = "PROVIDER_UNAVAILABLE";
+      unavailable.retryAfterSeconds = Math.max(300, Number(geminiError.retryAfterSeconds || 0));
+      throw unavailable;
+    }
+  }
+}
+
+async function callGroq(prompt, apiKey) {
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
+    body: JSON.stringify({
+      model: "openai/gpt-oss-120b",
+      messages: [{ role: "user", content: prompt }],
+      max_completion_tokens: 65536,
+      temperature: 0.2
+    }),
+    signal: AbortSignal.timeout(120000)
+  });
+  let data;
+  try { data = await response.json(); } catch (_) { data = {}; }
+  if (!response.ok) {
+    const reason = data.error?.message || "HTTP " + response.status;
+    console.error("Groq API error:", JSON.stringify({ status: response.status, reason: String(reason).slice(0, 300) }));
+    const error = new Error("Groq API error: " + String(reason).slice(0, 300));
+    error.code = "GROQ_API_ERROR";
+    throw error;
+  }
+  let html = String(data.choices?.[0]?.message?.content || "").trim();
+  html = html.replace(/^```(?:html)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  if (!isCompleteHtml(html)) throw new Error("Groq returned incomplete HTML");
+  return html;
 }
