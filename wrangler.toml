@@ -11,6 +11,10 @@ binding = "BLOG_DB"
 database_name = "webpanda-blog"
 database_id = "f14e7762-bafc-47a6-9e54-d11eeb7a975b"
 
+[[r2_buckets]]
+binding = "ASSETS"
+bucket_name = "webpanda-assets"
+
 [[queues.producers]]
 binding = "JOB_QUEUE"
 queue = "website-jobs"
