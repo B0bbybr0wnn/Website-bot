@@ -753,6 +753,8 @@ async function handleTweakRequest(chatId,userText,site,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[],owned=sites.find(x=>x.siteId===site.siteId);
  if(!owned)return;
  if(owned.paid!==true){
+  // Preserve the user's requested change while payment is pending.
+  await env.SITES.put(`pending_edit_${chatId}_${owned.siteId}`,String(userText),{expirationTtl:604800});
   let paymentUrl=owned.paymentUrl;
   if(!paymentUrl||owned.paymentStatus==="failed"){
    const payment=await initPaystack(chatId,owned.price,env.PAYSTACK_SECRET_KEY,owned.siteId,"site",null,null,env);
@@ -921,7 +923,15 @@ async function handlePaystackWebhook(request,env){
    let msg=restoredAfterDeletion?`🎉 *Payment confirmed — your deleted website has been restored!*\n\n`:`🎉 *Payment confirmed — your site is live!*\n\n`;
    msg+=`🔗 ${base}/site/${pending.siteId}\n`;
    if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;
-   msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";
+   const pendingEditKey=`pending_edit_${chat}_${pending.siteId}`;
+   const savedEdit=await env.SITES.get(pendingEditKey);
+   if(savedEdit){
+    await env.JOB_QUEUE.send({jobId:`paid-${reference}`,chatId:chat,userText:savedEdit,siteId:pending.siteId,isTweak:true,createdAt:Date.now()});
+    await env.SITES.delete(pendingEditKey);
+    msg+="\n\n⏳ Your edit request from before payment has been saved and is now being applied. You don't need to send it again.";
+   }else{
+    msg+="\n\n✏️ You have 3 free edits. Describe a change whenever you're ready.";
+   }
    await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
   }else throw Error("Unsupported payment type");
   await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed',updated_at=? WHERE reference=?").bind(Date.now(),reference).run();
