@@ -1293,7 +1293,7 @@ function buildEditContext(html, request) {
   let context = "";
   for (const w of windows) {
     const piece = source.slice(w.start, w.end);
-    if (context.length + piece.length <= 6000) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
+    if (context.length + piece.length <= 4500) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
   }
   return context;
 }
@@ -1311,14 +1311,16 @@ ${context}
 Rules:
 - Make the smallest safe changes that fulfil the request.
 - Each find string must be copied exactly from an excerpt and occur exactly once in the full original HTML.
-- Keep find strings short but unique (about 25-180 characters). Do not include excerpt labels.
-- Return 1 to 8 non-overlapping operations. Do not return an empty array when a reasonable safe edit is possible.
+- Keep find strings short but unique (about 25-120 characters). Do not include excerpt labels.
+- Return only 1 to 3 non-overlapping operations. Keep replacement values as small fragments; never rewrite a whole page or document.
+- For a logo/image request, make only the smallest required markup change and use the exact supplied image URL.
+- Do not repeat unchanged surrounding HTML, CSS, or JavaScript inside replacement values.
 - Preserve unrelated markup, IDs, navigation, forms, styles, scripts and integrations.
 - Do not add fake links, fake backend behavior, or placeholder functionality.
 - Return valid JSON only. No markdown or explanation.`;
   const estimatedInputTokens = Math.ceil(prompt.length / 4);
-  const maxCompletionTokens = Math.min(900, 7600 - estimatedInputTokens);
-  if (maxCompletionTokens < 500) { const error = new Error("Groq edit patch context is too large for the current 8,000 TPM limit."); error.code = "GROQ_PROMPT_TOO_LARGE"; throw error; }
+  const maxCompletionTokens = Math.min(1800, 7400 - estimatedInputTokens);
+  if (maxCompletionTokens < 700) { const error = new Error("Groq edit patch context is too large for the current 8,000 TPM limit."); error.code = "GROQ_PROMPT_TOO_LARGE"; throw error; }
   console.log("Groq targeted edit budget:", JSON.stringify({ originalHtmlChars: currentHtml.length, contextChars: context.length, promptChars: prompt.length, estimatedInputTokens, maxCompletionTokens }));
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
@@ -1332,7 +1334,7 @@ Rules:
       console.error("Groq rejected constrained edit-patch JSON generation.", { status: response.status, detail: detail.slice(0, 350), failedGeneration: String(data.error && data.error.failed_generation || "").slice(0, 500) });
     }
     if (response.status === 429 || /rate limit reached|tokens per minute|TPM/i.test(detail)) {
-      const retryMatch = detail.match(/try again in\\s+([\\d.]+)s/i);
+      const retryMatch = detail.match(/try again in\s+([\d.]+)s/i);
       const headerRetry = Number(response.headers.get("retry-after") || 0);
       const rateError = new Error("Groq rate limit reached: " + detail.slice(0,220));
       rateError.code = "GROQ_RATE_LIMIT";
