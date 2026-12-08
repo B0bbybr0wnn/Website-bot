@@ -335,11 +335,19 @@ _Reply /cancel to stop._`
       return;
     }
 
-    if (userText.startsWith("/delete")) {
-      const parts = userText.trim().split(/\s+/);
-      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Usage: /delete 1"); return; }
+    if (userText === "/delete") {
+      await handleMySites(chatId, env);
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, "Choose a number above, then send /delete followed by that number. Example: /delete 1");
+      return;
+    }
+    if (userText.startsWith("/delete ")) {
+      const parts = userText.trim().split(/\\s+/);
+      if (!/^\\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number, e.g. /delete 1."); return; }
       await handleDelete(chatId, Number(parts[1]), env);
       return;
+    }
+    if (userText === "/confirmdelete") { await confirmDeleteWebsite(chatId, env); return; }
+    if (userText === "/canceldelete") { await cancelDeleteWebsite(chatId, env); return;
     }
 
     if (userText === "/cancel") {
@@ -593,36 +601,61 @@ function escapeHtml(str) {
 
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-  if (sites.length === 0) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "No websites yet. /newsite");
-    return;
-  }
+  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite."); return; }
   const activeId = await env.SITES.get(`active_${chatId}`);
-  const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
-  let list = "🌐 *Your Websites:*\n\n";
-  sites.forEach((s, i) => {
-    const isActive = s.siteId === activeId ? " ⬅️" : "";
-    const status = s.paid ? `✅ ${Math.max(0,(s.tweaksLimit||0)-(s.tweaksUsed||0))} edits` : `⏳ Preview · ${s.paymentStatus || "unpaid"}${s.paymentStatus === "failed" ? " · /retry_payment" : ""}`;
-    list += `*${i + 1}.* ${s.name} — ${status}${isActive}\n${baseUrl}/site/${s.siteId}\n\n`;
+  const base = "https://website-bot.bobbyjohon8585.workers.dev";
+  let list = "🌐 *MY WEBSITES*\n\n";
+  sites.forEach((site,i) => {
+    const status = site.paid ? "🟢 LIVE" : site.paymentStatus==="failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus==="pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
+    list += `*${i+1}. ${site.name || "Untitled website"}*\n   ${status}${site.siteId===activeId?"  ← CURRENT":""}\n   ${base}/site/${site.siteId}\n\n`;
   });
-  list += "`/switch N` · `/delete N`";
-  await sendMessage(env.TELEGRAM_TOKEN, chatId, list);
+  list += "Manage your websites:\n/switch 1 — Select a website for editing\n/delete 1 — Delete a website\n\nDeletion always asks you to confirm first.";
+  await sendMessage(env.TELEGRAM_TOKEN,chatId,list);
 }
 
 async function handleSwitch(chatId,index,env){
- const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Invalid website number. Use /mysites.");return}
- const site=sites[index-1],stored=await env.SITES.get(`site_${site.siteId}`,"json");if(!stored){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Website record unavailable. Refresh with /mysites.");return}
- await env.SITES.put(`active_${chatId}`,site.siteId);await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now editing: *${site.name}*\n${Math.max(0,(site.tweaksLimit||0)-(site.tweaksUsed||0))} edits remaining.`)
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
+ if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"That number doesn't match your list. Send /mysites to see your website numbers.");return}
+ const site=sites[index-1],stored=await env.SITES.get(`site_${site.siteId}`,"json");
+ if(!stored){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't find that website's files. Refresh with /mysites.");return}
+ await env.SITES.put(`active_${chatId}`,site.siteId);
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now selected: *${site.name}*\n\nSend your website changes in this chat.`);
 }
 
 async function handleDelete(chatId,index,env){
- const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Invalid website number. Use /mysites.");return}
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
+ if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't match that number. Send /mysites, then use /delete followed by the website number. Example: /delete 2");return}
  const site=sites[index-1];
- if(!site.paid&&site.paymentStatus==="pending"&&Date.now()-Number(site.createdAt||Date.now())<30*24*60*60*1000){await sendMessage(env.TELEGRAM_TOKEN,chatId,"This preview has an active payment link. It can be deleted after the 30-day payment window, so a payment in progress is not lost.");return}
- sites.splice(index-1,1);await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));await env.SITES.delete(`site_${site.siteId}`);
+ await env.SITES.put(`delete_confirmation_${chatId}`,JSON.stringify({siteId:site.siteId}),{expirationTtl:600});
+ const status=site.paid?"LIVE":site.paymentStatus==="failed"?"PAYMENT FAILED":site.paymentStatus==="pending"?"PAYMENT PENDING":"PREVIEW";
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,`⚠️ *CONFIRM WEBSITE DELETION*\n\nWebsite: *${site.name || "Untitled website"}*\nStatus: ${status}\n\nThis removes the website from your account and makes its link unavailable. Its blog posts will also be removed.\n\nIf a pending payment is confirmed after deletion, WebPanda will automatically restore your website.\n\n/confirmdelete — Permanently delete\n/canceldelete — Keep website\n\n_Confirmation expires in 10 minutes._`);
+}
+
+async function confirmDeleteWebsite(chatId,env){
+ const pending=await env.SITES.get(`delete_confirmation_${chatId}`,"json");
+ if(!pending?.siteId){await sendMessage(env.TELEGRAM_TOKEN,chatId,"No website is waiting for deletion. Send /mysites to view your list.");return}
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[],index=sites.findIndex(x=>x.siteId===pending.siteId);
+ if(index<0){await env.SITES.delete(`delete_confirmation_${chatId}`);await sendMessage(env.TELEGRAM_TOKEN,chatId,"That website is no longer in your list. Refresh with /mysites.");return}
+ const site=sites[index],siteData=await env.SITES.get(`site_${site.siteId}`,"json");
+ if(!siteData||String(siteData.ownerChatId||chatId)!==String(chatId)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't verify ownership, so nothing was deleted. Contact /support.");return}
+ const preserve=site.paid!==true&&site.paymentStatus==="pending"&&Boolean(site.paymentReference);
+ let posts=[];
+ if(preserve){
+  try{const result=await env.BLOG_DB.prepare("SELECT id,title,slug,body,created_at FROM posts WHERE site_id=?").bind(site.siteId).all();posts=result.results||[]}
+  catch(e){console.error("Pending website preservation failed:",e.message);await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't safely finish deletion. Please try again.");return}
+  await env.SITES.put(`deleted_site_${site.siteId}`,JSON.stringify({chatId:String(chatId),site,siteData,posts}),{expirationTtl:2592000});
+ }
+ sites.splice(index,1);await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));
+ await env.SITES.delete(`site_${site.siteId}`);
  try{await env.BLOG_DB.prepare("DELETE FROM posts WHERE site_id=?").bind(site.siteId).run()}catch(e){console.error("Blog cleanup:",e.message)}
  if(await env.SITES.get(`active_${chatId}`)===site.siteId){if(sites.length)await env.SITES.put(`active_${chatId}`,sites[0].siteId);else await env.SITES.delete(`active_${chatId}`)}
- await sendMessage(env.TELEGRAM_TOKEN,chatId,`🗑️ Deleted: *${site.name}*`)
+ await env.SITES.delete(`delete_confirmation_${chatId}`);
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,`🗑️ *Website deleted*\n\n*${site.name || "Website"}* has been removed and its public link is unavailable.${preserve?"\n\nYour pending payment is protected for 30 days. If Paystack confirms it, WebPanda will automatically restore the website and notify you.":""}\n\nSend /mysites to manage your remaining websites.`);
+}
+
+async function cancelDeleteWebsite(chatId,env){
+ await env.SITES.delete(`delete_confirmation_${chatId}`);
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,"✅ Deletion cancelled. Your website has been kept. Send /mysites to view your list.");
 }
 
 async function handleCancel(chatId, env) {
@@ -782,20 +815,33 @@ async function handlePaystackWebhook(request,env){
     await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed for *${pending.domain}*. Order recorded and awaiting manual registration. We'll update you after registrar confirmation. Reference: ${reference}`);
    }
   }else if(pending.type==="site"){
-   const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.siteId),sd=await env.SITES.get(`site_${pending.siteId}`,"json");
-   if(!site||!sd||(sd.ownerChatId&&String(sd.ownerChatId)!==String(chat)))throw Error("Site ownership verification failed");
+   const sites=await env.SITES.get(`sites_${chat}`,"json")||[];
+   let site=sites.find(x=>x.siteId===pending.siteId);
+   let sd=await env.SITES.get(`site_${pending.siteId}`,"json");
+   let restoredAfterDeletion=false;
+   if(!site||!sd){
+    const deleted=await env.SITES.get(`deleted_site_${pending.siteId}`,"json");
+    if(!deleted||String(deleted.chatId)!==String(chat)||!deleted.site||!deleted.siteData)throw Error("Site ownership verification failed");
+    site=deleted.site;sd=deleted.siteData;restoredAfterDeletion=true;
+    if(!sites.some(x=>x.siteId===pending.siteId))sites.push(site);
+    for(const post of deleted.posts||[]) await env.BLOG_DB.prepare("INSERT OR IGNORE INTO posts(id,site_id,title,slug,body,created_at) VALUES(?,?,?,?,?,?)").bind(post.id,pending.siteId,post.title,post.slug,post.body,post.created_at).run();
+    await env.SITES.delete(`deleted_site_${pending.siteId}`);
+   }
+   if(sd.ownerChatId&&String(sd.ownerChatId)!==String(chat))throw Error("Site ownership verification failed");
    if(!sd.ownerChatId)sd.ownerChatId=String(chat);
    site.processedPaymentRefs=site.processedPaymentRefs||[];
    if(!site.processedPaymentRefs.includes(reference)){
-    if(!site.paid){
-     sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));
-     site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;
-    }
+    if(!site.paid){sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;}
     site.processedPaymentRefs.push(reference);
     await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));
    }
    await env.SITES.put(`active_${chat}`,pending.siteId);
-   const base="https://website-bot.bobbyjohon8585.workers.dev";let msg=`🎉 *Payment confirmed — your site is live!*\n\n🔗 ${base}/site/${pending.siteId}\n`;if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
+   const base="https://website-bot.bobbyjohon8585.workers.dev";
+   let msg=restoredAfterDeletion?`🎉 *Payment confirmed — your deleted website has been restored!*\n\n`:`🎉 *Payment confirmed — your site is live!*\n\n`;
+   msg+=`🔗 ${base}/site/${pending.siteId}\n`;
+   if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;
+   msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";
+   await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
   }else throw Error("Unsupported payment type");
   await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed',updated_at=? WHERE reference=?").bind(Date.now(),reference).run();
   pending.status="processed";
