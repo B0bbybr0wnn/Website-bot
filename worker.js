@@ -1,3 +1,4 @@
+// Cloudflare deployment verification: Phase 1 syntax fix is included in this main-branch build.
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
