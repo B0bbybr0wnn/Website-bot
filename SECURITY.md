@@ -28,11 +28,6 @@ npx wrangler secret put PAYSTACK_SECRET_KEY
 npx wrangler secret put ADMIN_CHAT_ID
 ```
 
-## Generated website isolation
-
-Generated customer HTML receives a restrictive Content Security Policy sandbox. Inline and HTTPS scripts, HTTPS forms, and popups are allowed, but same-origin privileges and top-level navigation are not. This reduces the ability of generated code to access Worker-origin cookies/storage or navigate bot/payment routes. Prefer HTTPS assets. Features relying on local storage, cookies, non-HTTPS assets, or top-level redirects may need adjustment. Generated websites remain public by design.
-
-Blog pages escape user content and use a stricter script/form-blocking policy.
 
 ## Queue and payment reliability
 
