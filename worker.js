@@ -567,8 +567,13 @@ async function handleImageUpload(message, chatId, env) {
     if (!download.ok) throw new Error("Telegram image download failed: HTTP " + download.status);
     const buffer = await download.arrayBuffer();
     if (!buffer.byteLength || buffer.byteLength > 10 * 1024 * 1024) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "That image is empty or larger than 10 MB. Please send a smaller image."); return; }
-    const caption = String(message.caption || "").toLowerCase();
-    const purpose = /favicon|browser icon|tab icon/.test(caption) ? "favicon" : /logo|brand mark/.test(caption) ? "logo" : /hero|banner|cover|header image/.test(caption) ? "hero" : /gallery|portfolio|product/.test(caption) ? "gallery" : "reference";
+    const caption = String(message.caption || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    // Accept simple labels as well as natural-language captions customers are likely to write.
+    const purpose = /favicon|browser icon|tab icon|site icon|website icon/.test(caption) ? "favicon"
+      : /logo|brand|company mark|business mark|brand image/.test(caption) ? "logo"
+      : /hero|banner|cover|header|main image|top image|homepage image|home page image|background image/.test(caption) ? "hero"
+      : /gallery|portfolio|product|work sample|project photo|project image/.test(caption) ? "gallery"
+      : "reference";
     const assetId = generateId(), extension = ext === "jpeg" ? "jpg" : ext, key = `asset_${assetId}.${extension}`;
     // Reuse the existing SITES KV namespace so image uploads work without a paid R2 bucket.
     // KV supports binary values up to 25 MiB; uploads are capped at 10 MiB above.
@@ -692,7 +697,7 @@ async function sendStartMessage(chatId, env) {
     menu += "🌐 /buydomain — Get a domain\n💬 /support — Get help\n";
   }
 
-  menu += "\n📜 [Terms and Conditions](https://github.com/B0bbybr0wnn/Website-bot/blob/main/terms.md)";
+  menu += "\n🖼️ *Add your own photos*\nSend a photo with a short caption telling me where to use it:\n• *Logo* — your business or brand logo\n• *Hero* — main homepage/banner image\n• *Favicon* — small browser tab icon\n• *Gallery* — portfolio, products or project photos\n\nYou can also write naturally, e.g. “use this as my website logo” or “put this at the top of my homepage”. I'll work out the image's purpose.\n\n📜 [Terms and Conditions](https://github.com/B0bbybr0wnn/Website-bot/blob/main/terms.md)";
   await sendMessage(env.TELEGRAM_TOKEN, chatId, menu);
 }
 
