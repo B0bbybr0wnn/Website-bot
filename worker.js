@@ -288,15 +288,37 @@ async function handleUpdate(update, env) {
 
     if (userText === "/newsite") {
       await env.SITES.delete(`tier_${chatId}`);
-      await sendMessageWithButtons(
-        env.TELEGRAM_TOKEN,
-        chatId,
-        `➕ *New Website*\n\nChoose a plan by tapping one of the buttons below.\n\nAfter selecting, send your website brief in your next message.\n/cancel — Cancel this setup.`,
-        [[
-          { text: "▪️ Starter — ₦50,000", callback_data: "select_starter" },
-          { text: "▪️ Business — ₦85,000", callback_data: "select_business" },
-          { text: "▪️ Complex — ₦180,000", callback_data: "select_complex" }
-        ]]
+      await env.SITES.put(`awaiting_plan_${chatId}`, "1", { expirationTtl: 1800 });
+      await sendMessage(env.TELEGRAM_TOKEN, chatId,
+        `➕ *New Website*
+
+▪️ /Starter — ₦50,000
+▪️ /Business — ₦85,000
+▪️ /Complex — ₦180,000
+
+Tap a plan command above to continue.
+After selecting, send your website brief in your next message.
+/cancel — Cancel this setup.`
+      );
+      return;
+    }
+
+    const awaitingPlan = await env.SITES.get(`awaiting_plan_${chatId}`);
+    const planCommands = {
+      "/starter": { tier: "Starter", price: 50000 },
+      "/business": { tier: "Business", price: 85000 },
+      "/complex": { tier: "Complex", price: 180000 }
+    };
+    const chosenPlan = planCommands[lower];
+    if (chosenPlan && awaitingPlan) {
+      await env.SITES.delete(`awaiting_plan_${chatId}`);
+      await env.SITES.put(`tier_${chatId}`, JSON.stringify(chosenPlan));
+      await sendMessage(env.TELEGRAM_TOKEN, chatId,
+        `✅ *${chosenPlan.tier} plan selected* — ₦${chosenPlan.price.toLocaleString()}
+
+Now send one message describing your website: its name, purpose, audience, sections/pages, preferred style, colours, and any features you need.
+
+_Reply /cancel to stop._`
       );
       return;
     }
@@ -323,6 +345,7 @@ async function handleUpdate(update, env) {
     if (userText === "/cancel") {
       await env.SITES.delete(`domainmode_${chatId}`);
       await env.SITES.delete(`tier_${chatId}`);
+      await env.SITES.delete(`awaiting_plan_${chatId}`);
       await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Setup cancelled. Send /newsite whenever you're ready to start again.`);
       return;
     }
@@ -385,22 +408,6 @@ async function handleUpdate(update, env) {
       });
       await env.SITES.delete(`tier_${chatId}`);
       await sendMessage(env.TELEGRAM_TOKEN, chatId, "⏳ Your brief is received. I'm building your website now. This can take up to 3 minutes.");
-      return;
-    }
-
-    // Plan selection is deliberately exact: phrases such as "I need a
-    // business website" are treated as a brief unless setup is awaiting a plan.
-    let tier = null;
-    let price = 0;
-    if (lower === "starter") { tier = "Starter"; price = 50000; }
-    else if (lower === "business") { tier = "Business"; price = 85000; }
-    else if (lower === "complex") { tier = "Complex"; price = 180000; }
-
-    if (tier) {
-      await env.SITES.put(`tier_${chatId}`, JSON.stringify({ tier, price }));
-      await sendMessage(env.TELEGRAM_TOKEN, chatId,
-        `✅ *${tier} plan selected* — ₦${price.toLocaleString()}\n\nNow send one message describing your website: its name, purpose, audience, sections/pages, preferred style, colours, and any features you need.\n\n_Reply /cancel to stop._`
-      );
       return;
     }
 
