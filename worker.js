@@ -792,8 +792,8 @@ async function callGemini(url, prompt) {
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 16000
+            maxOutputTokens: 65536,
+            thinkingConfig: { thinkingLevel: "LOW" }
           },
           safetySettings: [
             { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
