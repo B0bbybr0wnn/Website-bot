@@ -406,15 +406,19 @@ _Reply /cancel to stop._`
       return;
     }
 
-    if (lower === "/applylogo") {
-      const activeId=await env.SITES.get(`active_${chatId}`);
-      if(!activeId){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select the website first with /mysites, then send /applylogo.");return;}
-      const siteData=await env.SITES.get(`site_${activeId}`,"json"),sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
+    const applyAssetMatch=lower.match(/^\/(applylogo|applyfavicon|applyhero|applygallery|applyimages)$/);
+    if(applyAssetMatch){
+      const activeId=await env.SITES.get("active_"+chatId);
+      if(!activeId){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select the website first with /mysites, then send an apply command.");return;}
+      const siteData=await env.SITES.get("site_"+activeId,"json"),sites=await env.SITES.get("sites_"+chatId,"json")||[];
       const owned=sites.find(x=>String(x.siteId)===String(activeId)&&x.paid===true);
       if(!owned||!siteData||String(siteData.ownerChatId||chatId)!==String(chatId)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I could not find your active paid website.");return;}
-      if(!(siteData.assets||[]).some(x=>x&&x.purpose==="logo"&&x.url)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I could not find a saved logo. Please send the image again with the caption: Logo.");return;}
-      const jobId=generateId();await env.JOB_QUEUE.send({jobId,chatId,userText:"Apply saved logo",siteId:activeId,isTweak:true,isAssetOnly:true,createdAt:Date.now()});
-      await sendMessage(env.TELEGRAM_TOKEN,chatId,"Applying your saved logo directly. This will not use an edit credit.");return;
+      const purposes={applylogo:"logo",applyfavicon:"favicon",applyhero:"hero",applygallery:"gallery"},purpose=purposes[applyAssetMatch[1]]||null;
+      const available=(siteData.assets||[]).filter(x=>x&&x.url&&["logo","favicon","hero","gallery"].includes(x.purpose)&&(!purpose||x.purpose===purpose));
+      if(!available.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't find a saved "+(purpose||"website")+" image for this website. Upload the image again with its purpose in the caption.");return;}
+      const jobId=generateId();
+      await env.JOB_QUEUE.send({jobId,chatId,userText:"Apply saved website images",siteId:activeId,isTweak:true,isAssetOnly:true,assetPurpose:purpose,createdAt:Date.now()});
+      await sendMessage(env.TELEGRAM_TOKEN,chatId,"Applying your saved "+(purpose||"website")+" images directly. This will not use an edit credit.");return;
     }
     if (userText === "/mysites") {
       await handleMySites(chatId, env);
@@ -613,17 +617,18 @@ async function handleImageUpload(message, chatId, env) {
   }
 }
 
-function ensureUploadedLogoVisible(html, assets) {
- if (typeof html !== "string" || !Array.isArray(assets)) return html;
- const logos=assets.filter(x=>x&&x.purpose==="logo"&&typeof x.url==="string"&&x.url.indexOf("/media/")!==-1);
- if(!logos.length)return html;
- const logo=logos.sort((a,b)=>Number(b.uploadedAt||0)-Number(a.uploadedAt||0))[0];
- if(html.includes(logo.url))return html;
- const image='<img src="'+logo.url+'" alt="Logo" class="webpanda-customer-logo" style="display:block;max-width:180px;max-height:56px;width:auto;height:auto;object-fit:contain" loading="eager">';
- if(/<nav\b[^>]*>/i.test(html))return html.replace(/<nav\b[^>]*>/i,m=>m+image);
- if(/<header\b[^>]*>/i.test(html))return html.replace(/<header\b[^>]*>/i,m=>m+image);
- if(/<body\b[^>]*>/i.test(html))return html.replace(/<body\b[^>]*>/i,m=>m+'<header style="padding:16px 5%;display:flex;align-items:center">'+image+'</header>');
- return html;
+function ensureUploadedAssetsApplied(html, assets, onlyPurpose) {
+ if(typeof html!=="string"||!Array.isArray(assets))return html;
+ const valid=assets.filter(x=>x&&typeof x.url==="string"&&x.url.includes("/media/")&&["logo","favicon","hero","gallery"].includes(x.purpose)&&(!onlyPurpose||x.purpose===onlyPurpose));
+ if(!valid.length)return html;
+ const newest=p=>valid.filter(x=>x.purpose===p).sort((x,y)=>Number(y.uploadedAt||0)-Number(x.uploadedAt||0))[0];
+ const esc=v=>String(v).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
+ let out=html,logo=newest("logo");
+ if(logo&&!out.includes(logo.url)){const img='<img src="'+esc(logo.url)+'" alt="Logo" class="webpanda-customer-logo" style="display:block;max-width:180px;max-height:56px;width:auto;height:auto;object-fit:contain" loading="eager">';if(/<nav\b[^>]*>/i.test(out))out=out.replace(/<nav\b[^>]*>/i,m=>m+img);else if(/<header\b[^>]*>/i.test(out))out=out.replace(/<header\b[^>]*>/i,m=>m+img);else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<header style="padding:16px 5%;display:flex;align-items:center">'+img+'</header>');}
+ const favicon=newest("favicon");if(favicon&&!out.includes(favicon.url)){const tag='<link rel="icon" href="'+esc(favicon.url)+'">';if(/<head\b[^>]*>/i.test(out))out=out.replace(/<head\b[^>]*>/i,m=>m+tag);}
+ const hero=newest("hero");if(hero&&!out.includes(hero.url)){const img='<img src="'+esc(hero.url)+'" alt="Featured image" class="webpanda-customer-hero" style="display:block;width:100%;height:auto;max-height:560px;object-fit:cover;border-radius:inherit" loading="eager">';const target=/<(section|div)\b[^>]*(?:class|id)=["'][^"']*(?:hero|banner|cover)[^"']*["'][^>]*>/i;if(target.test(out))out=out.replace(target,m=>m+img);else if(/<main\b[^>]*>/i.test(out))out=out.replace(/<main\b[^>]*>/i,m=>m+img);else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<main>'+img+'</main>');}
+ const galleries=valid.filter(x=>x.purpose==="gallery"&&!out.includes(x.url));if(galleries.length){const cards=galleries.map((x,i)=>'<img src="'+esc(x.url)+'" alt="Gallery image '+(i+1)+'" loading="lazy" style="display:block;width:100%;height:240px;object-fit:cover;border-radius:12px">').join("");const section='<section id="customer-gallery" aria-label="Gallery" style="padding:48px 5%"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px">'+cards+'</div></section>';const target=/<(section|div)\b[^>]*(?:id|class)=["'][^"']*(?:gallery|portfolio)[^"']*["'][^>]*>/i;if(target.test(out))out=out.replace(target,m=>m+cards);else if(/<main\b[^>]*>[\s\S]*?<\/main>/i.test(out))out=out.replace(/<\/main>/i,section+'</main>');else if(/<body\b[^>]*>[\s\S]*?<\/body>/i.test(out))out=out.replace(/<\/body>/i,section+'</body>');}
+ return out;
 }
 function formatUploadedAssetBrief(assets) {
   if (!Array.isArray(assets) || !assets.length) return "";
@@ -719,7 +724,7 @@ async function sendStartMessage(chatId, env) {
     menu += "🌐 /buydomain — Get a domain\n💬 /support — Get help\n";
   }
 
-  menu += "\n🖼️ *Add your own photos*\nSend a photo with a short caption telling me where to use it:\n• *Logo* — your business or brand logo\n• *Hero* — main homepage/banner image\n• *Favicon* — small browser tab icon\n• *Gallery* — portfolio, products or project photos\n\nYou can also write naturally, e.g. “use this as my website logo” or “put this at the top of my homepage”. I'll work out the image's purpose.\n\n📜 [Terms and Conditions](https://github.com/B0bbybr0wnn/Website-bot/blob/main/terms.md)";
+  menu += "\n📜 [Terms and Conditions](https://github.com/B0bbybr0wnn/Website-bot/blob/main/terms.md)";
   await sendMessage(env.TELEGRAM_TOKEN, chatId, menu);
 }
 
@@ -991,13 +996,13 @@ async function processTweakJob(job,env){
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[],owned=sites.find(x=>x.siteId===job.siteId&&x.paid===true),data=await env.SITES.get(`site_${job.siteId}`,"json");
  if(!owned||!data||String(data.ownerChatId||job.chatId)!==String(job.chatId))throw Error("Site not found or ownership check failed");
  if(job.isAssetOnly){
-  const updated=ensureUploadedLogoVisible(data.html,data.assets||[]);
-  if(updated===data.html)throw Error("No saved logo asset could be inserted into the website");
+  const updated=ensureUploadedAssetsApplied(data.html,data.assets||[],job.assetPurpose);
+  if(updated===data.html)throw Error("No matching saved image asset could be inserted into the website");
   data.html=updated;await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
-  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"✅ Your saved logo has been added to the website without using an edit credit.\nhttps://website-bot.bobbyjohon8585.workers.dev/site/"+job.siteId);
+  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"✅ Your saved image has been added to the website without using an edit credit.\nhttps://website-bot.bobbyjohon8585.workers.dev/site/"+job.siteId);
   return;
  }
- const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(ensureUploadedLogoVisible(generatedUpdate,data.assets||[]));
+ const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(ensureUploadedAssetsApplied(generatedUpdate,data.assets||[]));
  const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,base+"/blog/"+job.siteId);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
  owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
  const remaining=Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed);
