@@ -1056,7 +1056,10 @@ async function processTweakJob(job,env){
   const labels={logo:"Logo",favicon:"Favicon",hero:"Hero image",gallery:"Gallery images"};
   const label=job.assetPurpose?(labels[job.assetPurpose]||"Image"):"Images";
   const resultLine=changed?"✅ "+label+" successfully added to your website.":"✅ "+label+" is already present on your website.";
-  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,resultLine+"\n\n[View updated website]("+base+"/site/"+job.siteId+")\n\nNo edit credit was used.");
+  const siteNumber=sites.findIndex(site=>String(site.siteId)===String(job.siteId))+1;
+  let message=resultLine+"\n\n[View updated website]("+base+"/site/"+job.siteId+")\n\nNo edit credit was used.";
+  if(siteNumber>0)message+="\n\n✏️ Want to make another change to this website?\nSend /edit"+siteNumber+" and describe what you'd like to change.";
+  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,message);
   return;
  }
  const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(ensureUploadedAssetsApplied(generatedUpdate,data.assets||[]));
