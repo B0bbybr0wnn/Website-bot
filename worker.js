@@ -239,23 +239,6 @@ async function handleCallbackQuery(query, env) {
       select_business: { tier: "Business", price: 85000, emoji: "🟦" },
       select_complex: { tier: "Complex", price: 180000, emoji: "🟪" }
     };
-    if (data.startsWith("image_request:")) {
-      const purpose = data.substring("image_request:".length);
-      if (!["logo", "favicon", "hero", "gallery"].includes(purpose)) return;
-      const activeId = await env.SITES.get(`active_${chatId}`);
-      const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-      const site = sites.find(x => String(x.siteId) === String(activeId) && x.paid === true);
-      const stored = activeId ? await env.SITES.get(`site_${activeId}`, "json") : null;
-      if (!site || !stored || String(stored.ownerChatId || chatId) !== String(chatId)) {
-        await sendMessage(env.TELEGRAM_TOKEN, chatId, "Select one of your paid websites first, then open its editing tools.");
-        return;
-      }
-      await env.SITES.put(`awaiting_site_image_${chatId}`, JSON.stringify({ siteId: activeId, purpose }), { expirationTtl: 900 });
-      const labels = { logo: "logo", favicon: "favicon", hero: "hero image", gallery: "gallery image" };
-      await sendMessage(env.TELEGRAM_TOKEN, chatId, `📤 Send the ${labels[purpose]} for *${site.name || "your website"}* now.\n\nI'll add it to this website directly without using an edit credit.\n\n/cancel — Cancel image upload`);
-      return;
-    }
-
     const selectedPlan = planOptions[data];
     if (selectedPlan) {
       await env.SITES.put(`tier_${chatId}`, JSON.stringify({
@@ -426,16 +409,16 @@ _Reply /cancel to stop._`
     const applyAssetMatch=lower.match(/^\/(applylogo|applyfavicon|applyhero|applygallery|applyimages)$/);
     if(applyAssetMatch){
       const activeId=await env.SITES.get("active_"+chatId);
-      if(!activeId){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select the website first with /mysites, then send an apply command.");return;}
-      const siteData=await env.SITES.get("site_"+activeId,"json"),sites=await env.SITES.get("sites_"+chatId,"json")||[];
+      const sites=await env.SITES.get("sites_"+chatId,"json")||[];
       const owned=sites.find(x=>String(x.siteId)===String(activeId)&&x.paid===true);
-      if(!owned||!siteData||String(siteData.ownerChatId||chatId)!==String(chatId)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I could not find your active paid website.");return;}
+      const siteData=activeId?await env.SITES.get("site_"+activeId,"json"):null;
+      if(!owned||!siteData||String(siteData.ownerChatId||chatId)!==String(chatId)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select one of your paid websites first with /mysites, then open it for editing.");return;}
       const purposes={applylogo:"logo",applyfavicon:"favicon",applyhero:"hero",applygallery:"gallery"},purpose=purposes[applyAssetMatch[1]]||null;
-      const available=(siteData.assets||[]).filter(x=>x&&x.url&&["logo","favicon","hero","gallery"].includes(x.purpose)&&(!purpose||x.purpose===purpose));
-      if(!available.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't find a saved "+(purpose||"website")+" image for this website. Upload the image again with its purpose in the caption.");return;}
-      const jobId=generateId();
-      await env.JOB_QUEUE.send({jobId,chatId,userText:"Apply saved website images",siteId:activeId,isTweak:true,isAssetOnly:true,assetPurpose:purpose,createdAt:Date.now()});
-      await sendMessage(env.TELEGRAM_TOKEN,chatId,"Applying your saved "+(purpose||"website")+" images directly. This will not use an edit credit.");return;
+      if(!purpose){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Choose a specific image type: /applylogo, /applyfavicon, /applyhero or /applygallery.");return;}
+      await env.SITES.put(`awaiting_site_image_${chatId}`,JSON.stringify({siteId:activeId,purpose}),{expirationTtl:900});
+      const labels={logo:"logo",favicon:"favicon",hero:"hero image",gallery:"gallery image"};
+      await sendMessage(env.TELEGRAM_TOKEN,chatId,`📤 Send the ${labels[purpose]} for *${owned.name||"your website"}* now.\n\nI'll apply it to this website directly without using an edit credit.\n\n/cancel — Cancel image upload`);
+      return;
     }
     if (userText === "/mysites") {
       await handleMySites(chatId, env);
@@ -901,11 +884,15 @@ async function handleSwitch(chatId,index,env){
  if(!stored){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't find that website's files. Refresh with /mysites.");return}
  await env.SITES.put(`active_${chatId}`,site.siteId);
  if (site.paid === true) {
-  const buttons = [
-   [{text:"🖼️ Add / Change Logo",callback_data:"image_request:logo"},{text:"🌐 Add Favicon",callback_data:"image_request:favicon"}],
-   [{text:"🏞️ Add Hero Image",callback_data:"image_request:hero"},{text:"🖼️ Add Gallery Image",callback_data:"image_request:gallery"}]
-  ];
-  await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,`✅ Now editing: *${site.name || "Your website"}*\n\nSend your website changes here, or tap an image option below. I'll ask you to upload the image and apply it to this website.`,buttons);
+  await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now editing: *${site.name || "Your website"}*\n\nSend your website changes in this chat.
+
+🖼️ *Website images* — send one of these commands to upload and apply an image:
+/applylogo — Add or change logo
+/applyfavicon — Add favicon
+/applyhero — Add hero image
+/applygallery — Add gallery image
+
+Image uploads here are applied to this website without using an edit credit.`);
  } else {
   await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now selected: *${site.name || "Your website"}*\n\nSend your website changes in this chat.`);
  }
