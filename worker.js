@@ -341,8 +341,8 @@ _Reply /cancel to stop._`
       return;
     }
     if (userText.startsWith("/delete ")) {
-      const parts = userText.trim().split(/\\s+/);
-      if (!/^\\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number, e.g. /delete 1."); return; }
+      const parts = userText.trim().split(/\s+/);
+      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number, e.g. /delete 1."); return; }
       await handleDelete(chatId, Number(parts[1]), env);
       return;
     }
