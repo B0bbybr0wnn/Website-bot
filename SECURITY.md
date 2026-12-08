@@ -14,9 +14,9 @@ Do not commit credentials or paste them into chat, logs, or screenshots. Preserv
 
 ## Enable Telegram webhook verification
 
-After deployment, send `/securewebhook` to the bot from the configured `ADMIN_CHAT_ID` account. The Worker generates a cryptographically random secret, registers `https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram` with Telegram using `setWebhook.secret_token`, and stores the secret in the private `SITES` KV namespace. Incoming updates are checked against that stored value. The command is admin-only and can be used again to rotate the secret.
+Add a random `TELEGRAM_WEBHOOK_SECRET` as a Cloudflare Worker secret. The Worker has a five-minute scheduled trigger and automatically registers `https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram` with Telegram using `setWebhook.secret_token`. No terminal command or Telegram setup command is needed. Incoming updates are then checked against the configured secret.
 
-The existing `TELEGRAM_WEBHOOK_SECRET` environment secret remains a fallback for installations that have not used the self-service setup. Do not share the generated secret. If the Telegram API call fails, the Worker restores the previous KV secret and reports the failure.
+The Worker stores only a SHA-256 fingerprint in KV to avoid repeating registration on every scheduled run. Changing the Cloudflare secret causes the next scheduled run to register the new value. If Telegram's API call fails, the Worker logs the failure and retries on a later scheduled run.
 
 CLI examples (optional; not needed for the in-bot setup):
 
