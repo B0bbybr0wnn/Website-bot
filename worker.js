@@ -64,17 +64,46 @@ export default {
 };
 
 async function ensureTelegramWebhook(env) {
-  if (!env.TELEGRAM_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) return;
+  if (!env.TELEGRAM_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+    console.warn("Telegram webhook check skipped: TELEGRAM_TOKEN or TELEGRAM_WEBHOOK_SECRET is missing.");
+    return;
+  }
+
+  const webhookUrl = "https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram";
   try {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.TELEGRAM_WEBHOOK_SECRET));
     const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    if (await env.SITES.get("telegram_webhook_secret_fingerprint") === fingerprint) return;
+    const savedFingerprint = await env.SITES.get("telegram_webhook_secret_fingerprint");
 
+    // A saved KV fingerprint only proves which secret was previously configured.
+    // It does not prove Telegram still has the correct webhook URL registered.
+    const infoResponse = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getWebhookInfo`, {
+      method: "GET",
+      signal: AbortSignal.timeout(10000)
+    });
+
+    let currentWebhookUrl = "";
+    if (infoResponse.ok) {
+      const infoResult = await infoResponse.json();
+      if (infoResult?.ok) {
+        currentWebhookUrl = String(infoResult.result?.url || "");
+        if (currentWebhookUrl === webhookUrl && savedFingerprint === fingerprint) {
+          console.log("Telegram webhook verified: URL and secret fingerprint are current.");
+          return;
+        }
+      } else {
+        console.error("Telegram getWebhookInfo failed:", infoResult?.description || "Unknown Telegram API error");
+      }
+    } else {
+      console.error("Telegram getWebhookInfo HTTP error:", infoResponse.status);
+    }
+
+    // Repair missing/wrong URLs and refresh the webhook whenever the secret changes.
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/setWebhook`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        url: "https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram",
+        url: webhookUrl,
         secret_token: env.TELEGRAM_WEBHOOK_SECRET,
         drop_pending_updates: false
       }),
@@ -85,10 +114,13 @@ async function ensureTelegramWebhook(env) {
       console.error("Telegram setWebhook failed:", result?.description || response.status);
       return;
     }
+
     await env.SITES.put("telegram_webhook_secret_fingerprint", fingerprint);
-    console.log("Telegram secure webhook registered or refreshed.");
+    console.log(currentWebhookUrl === webhookUrl
+      ? "Telegram webhook secret refreshed successfully."
+      : "Telegram webhook URL repaired and registered successfully.");
   } catch (error) {
-    console.error("Telegram webhook auto-registration failed:", error.message);
+    console.error("Telegram webhook health check/registration failed:", error.message);
   }
 }
 
