@@ -14,11 +14,11 @@ Do not commit credentials or paste them into chat, logs, or screenshots. Preserv
 
 ## Enable Telegram webhook verification
 
-The Worker accepts the existing root webhook path and explicit `/webhook/telegram`. When `TELEGRAM_WEBHOOK_SECRET` is configured, each update must carry the matching `X-Telegram-Bot-Api-Secret-Token` header.
+After deployment, send `/securewebhook` to the bot from the configured `ADMIN_CHAT_ID` account. The Worker generates a cryptographically random secret, registers `https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram` with Telegram using `setWebhook.secret_token`, and stores the secret in the private `SITES` KV namespace. Incoming updates are checked against that stored value. The command is admin-only and can be used again to rotate the secret.
 
-Configure Telegram's webhook URL as `https://website-bot.bobbyjohon8585.workers.dev/webhook/telegram` and use the same secret in Telegram's `setWebhook.secret_token` parameter. Keep the secret out of shell history and logs. For backwards compatibility, requests are temporarily accepted without verification while the secret is absent, with a warning; configure it to activate verification.
+The existing `TELEGRAM_WEBHOOK_SECRET` environment secret remains a fallback for installations that have not used the self-service setup. Do not share the generated secret. If the Telegram API call fails, the Worker restores the previous KV secret and reports the failure.
 
-CLI examples (run in a trusted terminal and enter values when prompted):
+CLI examples (optional; not needed for the in-bot setup):
 
 ```sh
 npx wrangler secret put TELEGRAM_TOKEN
