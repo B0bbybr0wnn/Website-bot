@@ -612,14 +612,14 @@ function escapeHtml(str) {
 
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get("sites_" + chatId, "json") || [];
-  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite."); return; }
+  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite."); return; }
   const activeId = await env.SITES.get("active_" + chatId);
   const base = "https://website-bot.bobbyjohon8585.workers.dev";
-  let list = "🌐 *MY WEBSITES*\\n\\n";
+  let list = "🌐 *MY WEBSITES*\n\n";
   const buttons = [];
   sites.forEach((site,i) => {
     const status = site.paid ? "🟢 LIVE" : site.paymentStatus==="failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus==="pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
-    list += "*" + (i+1) + ". " + (site.name || "Untitled website") + "*\\n   " + status + (site.siteId===activeId ? "  ← CURRENT" : "") + "\\n   " + base + "/site/" + site.siteId + "\\n\\n";
+    list += "*" + (i+1) + ". " + (site.name || "Untitled website") + "*\n   " + status + (site.siteId===activeId ? "  ← CURRENT" : "") + "\n   " + base + "/site/" + site.siteId + "\n\n";
     buttons.push([
       { text: "✏️ Edit", callback_data: "site_switch:" + site.siteId },
       { text: "🗑 Delete", callback_data: "site_delete:" + site.siteId }
