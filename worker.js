@@ -194,7 +194,7 @@ async function handleCallbackQuery(query, env) {
         body: JSON.stringify({
           chat_id: chatId,
           message_id: query.message.message_id,
-          text: `✅ *${selectedPlan.tier} plan selected* — ₦${selectedPlan.price.toLocaleString()}\\n\\nNow send one message describing the website you want: its name, purpose, audience, sections/pages, preferred style, colours, and any features you need.\\n\\n_Reply /cancel to stop._`,
+          text: `✅ *${selectedPlan.tier} plan selected* — ₦${selectedPlan.price.toLocaleString()}\n\nNow send one message describing the website you want: its name, purpose, audience, sections/pages, preferred style, colours, and any features you need.\n\n_Reply /cancel to stop._`,
           parse_mode: "Markdown"
         })
       });
