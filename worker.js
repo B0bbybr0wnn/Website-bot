@@ -1024,7 +1024,26 @@ async function sendMessage(token, chatId, text) {
     let result = {};
     try { result = await response.json(); } catch (_) {}
     if (!response.ok || result?.ok !== true) {
-      console.error("Telegram sendMessage rejected.", { chatId: String(chatId), httpStatus: response.status, telegramDescription: result?.description || "No Telegram error description", textLength: messageText.length });
+      const description = String(result?.description || "No Telegram error description");
+      console.error("Telegram sendMessage rejected.", { chatId: String(chatId), httpStatus: response.status, telegramDescription: description, textLength: messageText.length });
+      // MarkdownV1 treats underscores, asterisks and brackets as formatting.
+      // Retry without parse_mode when a message contains unescaped user-facing text.
+      if (/can't parse entities|can't find end of the entity|can't find the end of the entity/i.test(description)) {
+        const plainResponse = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: chatId, text: messageText, disable_web_page_preview: true }),
+          signal: AbortSignal.timeout(15000)
+        });
+        let plainResult = {};
+        try { plainResult = await plainResponse.json(); } catch (_) {}
+        if (!plainResponse.ok || plainResult?.ok !== true) {
+          console.error("Telegram plain-text fallback rejected.", { chatId: String(chatId), httpStatus: plainResponse.status, telegramDescription: plainResult?.description || "No Telegram error description", textLength: messageText.length });
+          return false;
+        }
+        console.log("Telegram message delivered using plain-text fallback.", { chatId: String(chatId), textLength: messageText.length });
+        return true;
+      }
       return false;
     }
     return true;
