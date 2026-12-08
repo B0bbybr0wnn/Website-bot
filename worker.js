@@ -64,8 +64,13 @@ export default {
 };
 
 async function ensureTelegramWebhook(env) {
+  console.log("Telegram webhook diagnostic: scheduled check started.", {
+    tokenConfigured: Boolean(env.TELEGRAM_TOKEN),
+    secretConfigured: Boolean(env.TELEGRAM_WEBHOOK_SECRET)
+  });
+
   if (!env.TELEGRAM_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
-    console.warn("Telegram webhook check skipped: TELEGRAM_TOKEN or TELEGRAM_WEBHOOK_SECRET is missing.");
+    console.warn("Telegram webhook diagnostic: check skipped because a required secret is missing.");
     return;
   }
 
@@ -73,32 +78,57 @@ async function ensureTelegramWebhook(env) {
   try {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.TELEGRAM_WEBHOOK_SECRET));
     const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    const savedFingerprint = await env.SITES.get("telegram_webhook_secret_fingerprint");
 
-    // A saved KV fingerprint only proves which secret was previously configured.
-    // It does not prove Telegram still has the correct webhook URL registered.
+    console.log("Telegram webhook diagnostic: reading saved secret fingerprint.");
+    const savedFingerprint = await env.SITES.get("telegram_webhook_secret_fingerprint");
+    console.log("Telegram webhook diagnostic: saved fingerprint read completed.", {
+      fingerprintPresent: Boolean(savedFingerprint),
+      fingerprintMatches: savedFingerprint === fingerprint
+    });
+
+    console.log("Telegram webhook diagnostic: requesting getWebhookInfo.");
     const infoResponse = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getWebhookInfo`, {
       method: "GET",
       signal: AbortSignal.timeout(10000)
     });
+    console.log("Telegram webhook diagnostic: getWebhookInfo HTTP response.", {
+      status: infoResponse.status,
+      ok: infoResponse.ok
+    });
 
     let currentWebhookUrl = "";
+    let telegramInfo = null;
     if (infoResponse.ok) {
-      const infoResult = await infoResponse.json();
-      if (infoResult?.ok) {
-        currentWebhookUrl = String(infoResult.result?.url || "");
+      telegramInfo = await infoResponse.json();
+      console.log("Telegram webhook diagnostic: getWebhookInfo parsed.", {
+        telegramOk: Boolean(telegramInfo?.ok),
+        pendingUpdateCount: Number(telegramInfo?.result?.pending_update_count || 0),
+        hasLastError: Boolean(telegramInfo?.result?.last_error_message),
+        lastErrorDate: telegramInfo?.result?.last_error_date || null,
+        lastErrorMessage: telegramInfo?.result?.last_error_message || null
+      });
+      if (telegramInfo?.ok) {
+        currentWebhookUrl = String(telegramInfo.result?.url || "");
+        console.log("Telegram webhook diagnostic: registered URL comparison.", {
+          urlMatches: currentWebhookUrl === webhookUrl,
+          registeredUrlPresent: Boolean(currentWebhookUrl)
+        });
         if (currentWebhookUrl === webhookUrl && savedFingerprint === fingerprint) {
           console.log("Telegram webhook verified: URL and secret fingerprint are current.");
           return;
         }
       } else {
-        console.error("Telegram getWebhookInfo failed:", infoResult?.description || "Unknown Telegram API error");
+        console.error("Telegram getWebhookInfo failed:", telegramInfo?.description || "Unknown Telegram API error");
       }
     } else {
-      console.error("Telegram getWebhookInfo HTTP error:", infoResponse.status);
+      const errorBody = await infoResponse.text();
+      console.error("Telegram getWebhookInfo HTTP error.", {
+        status: infoResponse.status,
+        response: errorBody.slice(0, 300)
+      });
     }
 
-    // Repair missing/wrong URLs and refresh the webhook whenever the secret changes.
+    console.log("Telegram webhook diagnostic: requesting setWebhook.");
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/setWebhook`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -110,17 +140,26 @@ async function ensureTelegramWebhook(env) {
       signal: AbortSignal.timeout(10000)
     });
     const result = await response.json();
+    console.log("Telegram webhook diagnostic: setWebhook response.", {
+      status: response.status,
+      httpOk: response.ok,
+      telegramOk: Boolean(result?.ok)
+    });
     if (!response.ok || !result?.ok) {
       console.error("Telegram setWebhook failed:", result?.description || response.status);
       return;
     }
 
     await env.SITES.put("telegram_webhook_secret_fingerprint", fingerprint);
+    console.log("Telegram webhook diagnostic: saved secret fingerprint updated.");
     console.log(currentWebhookUrl === webhookUrl
       ? "Telegram webhook secret refreshed successfully."
       : "Telegram webhook URL repaired and registered successfully.");
   } catch (error) {
-    console.error("Telegram webhook health check/registration failed:", error.message);
+    console.error("Telegram webhook health check/registration failed.", {
+      name: error?.name || "Error",
+      message: error?.message || String(error)
+    });
   }
 }
 
