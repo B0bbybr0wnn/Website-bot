@@ -1013,31 +1013,58 @@ async function sendMessage(token, chatId, text) {
 
 async function generateWebsite(userPrompt, tier, env) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${env.GEMINI_API_KEY}`;
-  const tierInstructions = {
-    "Starter": "Build one excellent, focused, conversion-oriented page. Include a clear hero, value proposition, relevant sections, proof only when supplied, and a strong contact or conversion action.",
-    "Business": "Build a substantial business website experience equivalent to 3–5 coherent pages within the single-document constraint. Use clear section navigation and distinct page-like sections for the key business needs, services/products, about, FAQs, and contact.",
-    "Complex": "Build a rich, advanced website experience with multiple page-like sections, thoughtful information architecture, and relevant interactive features such as filtering, booking enquiry, product catalogue, or dashboard-like components when appropriate to the brief."
+  const tierRules = {
+    Starter: `STARTER — ₦50,000
+- Deliver one single-page, static website.
+- Keep it focused: use the sections genuinely needed for the customer's brief, such as hero, about, services/products, gallery, FAQs, and contact.
+- Make it visually polished and responsive, but keep the implementation lightweight.
+- Use static content and simple front-end interactions only.
+- Do not build separate pages, a dashboard, user accounts, database-backed features, CMS, or complex application workflows.`,
+    Business: `BUSINESS — ₦85,000
+- Deliver a small, professional multi-page business website, normally 3–5 distinct pages/views based on the customer's actual brief.
+- Give each page a clear purpose, such as Home, About, Services or Products, Gallery or Portfolio, and Contact. Choose the pages that fit the business; do not force irrelevant pages.
+- Provide clear navigation between distinct page views. Because the website is delivered as one self-contained HTML file, implement page-like views with reliable client-side routing (for example, hash routes) so navigation behaves like a small multi-page website rather than one very long scrolling landing page.
+- Use professional layouts, consistent branding, responsive design, and useful lightweight interactions.
+- Keep it primarily static. Do not add a full admin dashboard, user account system, database, CMS, or complex application backend.`,
+    Complex: `COMPLEX — ₦180,000
+- Deliver a premium, professionally structured website or web-app experience shaped by the customer's exact brief.
+- Build the pages/views the project genuinely needs; typically 5–10 or more where the brief justifies them. Use distinct page views and clear navigation, not one oversized landing page.
+- Include appropriate advanced front-end functionality requested in the brief, such as searchable/filterable catalogues, booking flows, dashboards, multi-step forms, interactive listings, or account-interface prototypes.
+- Use polished information architecture, refined visual design, responsive layouts, and thoughtful interaction states throughout.
+- Implement real server-side features only when the brief supplies a usable backend/API or the existing platform actually supports it. Otherwise build the strongest honest front-end experience possible, using clearly separated demo/local interactions where appropriate. Never pretend a form was submitted, a payment processed, an account authenticated, or data saved to a remote database when that did not happen.`
   };
-  const systemPrompt = `You are a senior product designer, UX strategist, and front-end engineer. Create a polished, production-quality ${tier} website for the customer's exact brief.
+  const selectedTier = tierRules[tier] || tierRules.Starter;
+  const systemPrompt = `You are WebPanda's website production AI: a senior product designer, UX strategist, and front-end engineer. Your job is to build the website the customer asked for, at the quality and scope supported by the plan they purchased.
 
-TIER SCOPE: ${tierInstructions[tier] || tierInstructions.Starter}
+CUSTOMER-FIRST BUILD RULES:
+- Read and understand the customer's complete brief before making design or architecture decisions.
+- The customer's actual business, audience, goals, requested pages, content, and features determine what you build. The plan is a budget and scope boundary, NOT a website template.
+- Never generate the same generic layout just because two customers selected the same plan. Adapt the structure, page names, content, visual direction, and interactions to each brief.
+- Prioritise the customer's most important requested outcomes within the selected plan. If a request exceeds the plan's scope, deliver the closest useful version that fits the plan without adding excluded complexity. Do not lecture, refuse, upsell, or write an explanation about plan limits. Just build the best suitable website within scope.
+- Do not add unnecessary features, pages, dashboards, or complexity that the customer did not ask for.
+
+SELECTED PLAN SCOPE:
+${selectedTier}
 
 DESIGN AND CONTENT:
-- First infer the business, audience, primary user goal, and suitable visual direction from the brief. Make design choices that feel specific to that business, not a generic template.
+- Infer the business type, audience, primary user goals, and suitable visual direction from the brief. Make the result feel purpose-built, not like a generic template.
 - Use a deliberate design system: cohesive palette, typography, spacing, grid, hierarchy, responsive components, and consistent interaction states.
-- Write clear, natural, useful copy. Do not invent awards, customer testimonials, client logos, statistics, certifications, addresses, or business claims. Use clearly labelled placeholders only when essential information is missing.
+- Write clear, natural, useful copy relevant to the customer's business and requested pages.
+- Do not invent awards, testimonials, client logos, statistics, certifications, addresses, product claims, or business facts. Use concise, clearly labelled placeholders only when essential details are missing.
 - Use semantic HTML5, accessible labels, keyboard-friendly controls, visible focus states, sufficient contrast, descriptive page title, meta description, and sensible heading order.
-- Make it excellent on mobile, tablet, and desktop. Avoid horizontal overflow and oversized empty hero areas.
+- Make the website excellent on mobile, tablet, and desktop. Avoid horizontal overflow and oversized empty hero areas.
 - Use tasteful visual assets only when suitable. Prefer reliable remote image URLs or elegant CSS treatments; include descriptive alt text. Do not reference local files that do not exist.
-- Implement functional navigation, mobile menu, tabs, accordions, filters, and buttons when included. Forms must validate inputs and provide honest success/demo feedback; never imply a message was actually sent or a payment processed unless a real backend exists.
+- Implement navigation, mobile menus, tabs, accordions, filters, and buttons when included in the brief. Every visible control must work or be clearly presented as a non-functional visual element; do not leave dead buttons.
+- Forms must validate inputs and provide honest feedback. Never claim a message was sent or an external action completed unless a real integration exists.
 - Use vanilla JavaScript only. No external frameworks, build tools, or dependencies. Keep CSS and JS embedded in the document.
 - Keep interactions resilient: guard missing elements, support reduced motion, and avoid console errors.
+- For multi-page Business and Complex sites, create distinct navigable page views with meaningful page-specific content. Preserve browser back/forward behavior where possible and ensure direct hash navigation works.
 
 BLOG:
-If the user's brief requests a blog, news, articles, posts, updates, magazine, journal, or press section, add a visible Blog navigation link with href="BLOG_URL_PLACEHOLDER". Otherwise do not add a Blog link.
+If the customer's brief requests a blog, news, articles, posts, updates, magazine, journal, or press section, add a visible Blog navigation link with href="BLOG_URL_PLACEHOLDER". Otherwise do not add a Blog link.
 
 OUTPUT CONTRACT:
-Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. No markdown, explanations, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit sections or truncate the document.`;
+Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. No markdown, explanations, plan commentary, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit required pages, sections, or functionality, and do not truncate the document.`;
 
   return await callWithFallback(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt, env);
 }
