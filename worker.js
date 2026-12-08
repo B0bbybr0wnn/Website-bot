@@ -9,6 +9,8 @@ export default {
     }
     const postMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)\/([a-z0-9-]+)$/i);
     if (postMatch && request.method === "GET") return await handleBlogPostPage(postMatch[1], postMatch[2], env);
+    const mediaMatch = url.pathname.match(/^\/media\/([a-f0-9]{24}\\.(?:jpg|jpeg|png|webp|gif))$/i);
+    if (mediaMatch && (request.method === "GET" || request.method === "HEAD")) return await handleMediaAsset(request, mediaMatch[1], env);
     const blogMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)$/);
     if (blogMatch && request.method === "GET") return await handleBlogPage(blogMatch[1], env);
     const siteMatch = url.pathname.match(/^\/site\/([a-zA-Z0-9]+)$/);
@@ -296,9 +298,13 @@ async function handleCallbackQuery(query, env) {
 
 async function handleUpdate(update, env) {
   try {
-    if (!update.message || typeof update.message.text !== "string" || !update.message.chat || update.message.chat.id == null) return;
-
+    if (!update.message || !update.message.chat || update.message.chat.id == null) return;
     const chatId = update.message.chat.id;
+    if (Array.isArray(update.message.photo) || (update.message.document && String(update.message.document.mime_type || "").startsWith("image/"))) {
+      await handleImageUpload(update.message, chatId, env);
+      return;
+    }
+    if (typeof update.message.text !== "string") return;
     const userText = update.message.text;
     const lower = userText.toLowerCase().trim();
     console.log("Telegram text update routed.", { updateId: update.update_id ?? null, chatId: String(chatId), command: userText.trim().startsWith("/"), textLength: userText.length });
@@ -507,9 +513,11 @@ _Reply /cancel to stop._`
         return;
       }
       const jobId = generateId();
+      const assets = await env.SITES.get(`draft_assets_${chatId}`, "json") || [];
       await env.JOB_QUEUE.send({
-        jobId, chatId, userText, tier: tierData.tier, price: tierData.price, createdAt: Date.now()
+        jobId, chatId, userText, tier: tierData.tier, price: tierData.price, assets, createdAt: Date.now()
       });
+      await env.SITES.delete(`draft_assets_${chatId}`);
       await env.SITES.delete(`tier_${chatId}`);
       await sendMessage(env.TELEGRAM_TOKEN, chatId, "⏳ Your brief is received. I'm building your website now. This can take up to 3 minutes.");
       return;
@@ -533,6 +541,77 @@ _Reply /cancel to stop._`
     console.error("handleUpdate error:", error.message, error.stack);
     throw error;
   }
+}
+
+
+async function handleImageUpload(message, chatId, env) {
+  if (!env.ASSETS || typeof env.ASSETS.put !== "function") {
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "Image uploads are being prepared. Please try again after the image-storage service is enabled.");
+    console.error("Image upload rejected: R2 ASSETS binding is not configured.");
+    return;
+  }
+  const photo = Array.isArray(message.photo) && message.photo.length ? message.photo[message.photo.length - 1] : null;
+  const doc = message.document && String(message.document.mime_type || "").startsWith("image/") ? message.document : null;
+  const file = photo || doc;
+  if (!file?.file_id) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Please send a JPG, PNG, WEBP or GIF image."); return; }
+  if (Number(file.file_size || 0) > 10 * 1024 * 1024) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "That image is too large. Please send an image under 10 MB."); return; }
+  try {
+    const infoResponse = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getFile?file_id=${encodeURIComponent(file.file_id)}`, { signal: AbortSignal.timeout(15000) });
+    const info = await infoResponse.json(), filePath = info?.result?.file_path;
+    if (!infoResponse.ok || !info?.ok || !filePath) throw new Error(info?.description || "Telegram file lookup failed");
+    const ext = String(filePath).split(".").pop().toLowerCase();
+    const allowed = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" };
+    const contentType = allowed[ext];
+    if (!contentType) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Please use a JPG, PNG, WEBP or GIF image."); return; }
+    const download = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_TOKEN}/${filePath}`, { signal: AbortSignal.timeout(30000) });
+    if (!download.ok) throw new Error("Telegram image download failed: HTTP " + download.status);
+    const buffer = await download.arrayBuffer();
+    if (!buffer.byteLength || buffer.byteLength > 10 * 1024 * 1024) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "That image is empty or larger than 10 MB. Please send a smaller image."); return; }
+    const caption = String(message.caption || "").toLowerCase();
+    const purpose = /favicon|browser icon|tab icon/.test(caption) ? "favicon" : /logo|brand mark/.test(caption) ? "logo" : /hero|banner|cover|header image/.test(caption) ? "hero" : /gallery|portfolio|product/.test(caption) ? "gallery" : "reference";
+    const assetId = generateId(), extension = ext === "jpeg" ? "jpg" : ext, key = `assets/${assetId}.${extension}`;
+    await env.ASSETS.put(key, buffer, { httpMetadata: { contentType, cacheControl: "public, max-age=31536000, immutable" }, customMetadata: { ownerChatId: String(chatId), purpose, uploadedAt: String(Date.now()) } });
+    const asset = { id: assetId, key, url: `https://website-bot.bobbyjohon8585.workers.dev/media/${assetId}.${extension}`, purpose, contentType, uploadedAt: Date.now() };
+    const tier = await env.SITES.get(`tier_${chatId}`, "json"), awaitingPlan = await env.SITES.get(`awaiting_plan_${chatId}`), activeId = await env.SITES.get(`active_${chatId}`);
+    if (tier || awaitingPlan || !activeId) {
+      const drafts = await env.SITES.get(`draft_assets_${chatId}`, "json") || [];
+      drafts.push(asset); await env.SITES.put(`draft_assets_${chatId}`, JSON.stringify(drafts), { expirationTtl: 86400 });
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Image saved as ${purpose}. I'll use it when building your next website.`);
+      return;
+    }
+    const siteData = await env.SITES.get(`site_${activeId}`, "json");
+    if (!siteData || String(siteData.ownerChatId || chatId) !== String(chatId)) throw new Error("Active website ownership check failed for image upload");
+    siteData.assets = Array.isArray(siteData.assets) ? siteData.assets : []; siteData.assets.push(asset);
+    await env.SITES.put(`site_${activeId}`, JSON.stringify(siteData));
+    const sites = await env.SITES.get(`sites_${chatId}`, "json") || [], owned = sites.find(x => String(x.siteId) === String(activeId));
+    const instruction = `Use the newly uploaded ${purpose} image on my website. Image URL: ${asset.url}. For a logo, use it in the brand/header; for a favicon, add a rel=icon link; for a hero image, use it in the main banner. Preserve the existing design and other content.`;
+    if (owned?.paid === true) await handleTweakRequest(chatId, instruction, owned, env);
+    else {
+      await env.SITES.put(`pending_edit_${chatId}_${activeId}`, instruction, { expirationTtl: 604800 });
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Your ${purpose} image is saved. It will be applied after payment is confirmed.`);
+    }
+  } catch (error) {
+    console.error("Telegram image upload failed:", error?.message || String(error));
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "I couldn't save that image right now. Your website is unchanged. Please try uploading it again.");
+  }
+}
+
+function formatUploadedAssetBrief(assets) {
+  if (!Array.isArray(assets) || !assets.length) return "";
+  const lines = assets.slice(0, 20).map((asset, index) => `${index + 1}. Purpose: ${asset.purpose || "reference"}; public image URL: ${asset.url}`);
+  return "\n\nCUSTOMER-UPLOADED IMAGES (use these actual URLs; do not replace them with stock images):\n" + lines.join("\n") +
+    "\nUse logo images in the brand/header, favicon images in <link rel=\"icon\">, hero images in the main banner, and gallery images in appropriate sections. Preserve aspect ratios.";
+}
+
+async function handleMediaAsset(request, key, env) {
+  if (!env.ASSETS || typeof env.ASSETS.get !== "function") return new Response("Image storage is not configured", { status: 503 });
+  const object = await env.ASSETS.get(`assets/${key}`);
+  if (!object) return new Response("Image not found", { status: 404 });
+  const headers = new Headers(); object.writeHttpMetadata(headers);
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  headers.set("X-Content-Type-Options", "nosniff"); headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("ETag", object.httpEtag);
+  return new Response(request.method === "HEAD" ? null : object.body, { status: 200, headers });
 }
 
 async function handleDomainSearch(chatId,rawName,env){
@@ -862,9 +941,9 @@ async function releaseQueueJob(jobId, env) {
 }
 
 async function processNewSiteJob(job,env){
- const generatedHtml=await generateWebsite(job.userText,job.tier,env);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
+ const generatedHtml=await generateWebsite(job.userText,job.tier,env,job.assets||[]);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
  const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
- await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
+ await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,assets:job.assets||[],paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
  if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];
@@ -877,7 +956,7 @@ async function processNewSiteJob(job,env){
 async function processTweakJob(job,env){
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[],owned=sites.find(x=>x.siteId===job.siteId&&x.paid===true),data=await env.SITES.get(`site_${job.siteId}`,"json");
  if(!owned||!data||String(data.ownerChatId||job.chatId)!==String(job.chatId))throw Error("Site not found or ownership check failed");
- const generatedUpdate=await generateTweak(data.html,job.userText,env);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(generatedUpdate);
+ const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(generatedUpdate);
  const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${job.siteId}`);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
  owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
  const remaining=Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed);
@@ -1079,7 +1158,7 @@ async function sendMessage(token, chatId, text) {
   }
 }
 
-async function generateWebsite(userPrompt, tier, env) {
+async function generateWebsite(userPrompt, tier, env, uploadedAssets = []) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${env.GEMINI_API_KEY}`;
   const tierRules = {
     Starter: `STARTER — ₦50,000
@@ -1140,15 +1219,17 @@ If the customer's brief requests a blog, news, articles, posts, updates, magazin
 OUTPUT CONTRACT:
 Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. Include functional vanilla JavaScript for requested interactions such as menus, navigation, tabs, accordions, filters, and form validation. Do not omit JavaScript merely because CSS is also present. If no interaction is needed, include only a minimal harmless script rather than inventing features. No markdown, explanations, plan commentary, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit required pages, sections, CSS, JavaScript, or functionality, and do not truncate the document.`;
 
-  return await callWithFallback(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt, env);
+  const assetBrief = formatUploadedAssetBrief(uploadedAssets);
+  return await callWithFallback(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt + assetBrief, env);
 }
 
-async function generateTweak(currentHtml, tweakRequest, env) {
+async function generateTweak(currentHtml, tweakRequest, env, uploadedAssets = []) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${env.GEMINI_API_KEY}`;
   const prompt = `You are editing an existing customer website. Apply the requested change carefully while preserving all unrelated design, content, layout, working features, links, forms, navigation, responsive behavior, and existing integrations.
 
 EDIT REQUEST:
 ${tweakRequest}
+${formatUploadedAssetBrief(uploadedAssets)}
 
 IMPORTANT:
 - Treat the existing HTML as the source of truth. Do not redesign or rewrite unrelated parts.
