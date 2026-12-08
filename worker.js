@@ -1229,7 +1229,7 @@ Rules:
   console.log("Groq targeted edit budget:", JSON.stringify({ originalHtmlChars: currentHtml.length, contextChars: context.length, promptChars: prompt.length, estimatedInputTokens, maxCompletionTokens }));
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
-    body: JSON.stringify({ model: "openai/gpt-oss-120b", messages: [{ role: "user", content: prompt }], max_completion_tokens: maxCompletionTokens, temperature: 0.1 }),
+    body: JSON.stringify({ model: "openai/gpt-oss-120b", messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: maxCompletionTokens, temperature: 0.1 }),
     signal: AbortSignal.timeout(120000)
   });
   let data; try { data = await response.json(); } catch (_) { data = {}; }
@@ -1246,8 +1246,25 @@ Rules:
     throw new Error("Groq patch API error: " + detail.slice(0,250));
   }
   let raw = String(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || "").trim();
+  const finishReason = data.choices && data.choices[0] && data.choices[0].finish_reason || null;
   raw = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-  let parsed; try { parsed = JSON.parse(raw); } catch (_) { throw new Error("Groq returned invalid edit patch JSON"); }
+  // Accept a JSON object surrounded by brief model commentary, but never guess missing data.
+  if (!raw.startsWith("{")) {
+    const firstBrace = raw.indexOf("{");
+    const lastBrace = raw.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) raw = raw.slice(firstBrace, lastBrace + 1);
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch (_) {
+    console.error("Groq returned invalid edit patch JSON.", {
+      responseChars: raw.length, finishReason, responsePreview: raw.slice(0,700),
+      responseTail: raw.slice(-300), contextChars: context.length, maxCompletionTokens
+    });
+    const error = new Error("Groq returned invalid edit patch JSON" + (finishReason === "length" ? " (response was truncated)" : ""));
+    error.code = "GROQ_INVALID_PATCH_JSON";
+    throw error;
+  }
   if (!Array.isArray(parsed.operations) || parsed.operations.length < 1 || parsed.operations.length > 8) { console.error("Groq returned no usable patch operations.", { responseChars: raw.length, responsePreview: raw.slice(0,500), operationCount: Array.isArray(parsed.operations) ? parsed.operations.length : null }); throw new Error("Groq returned no usable targeted edit operations"); }
   let updated = String(currentHtml);
   for (const op of parsed.operations) {
