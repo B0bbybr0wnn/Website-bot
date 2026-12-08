@@ -344,21 +344,21 @@ _Reply /cancel to stop._`
       return;
     }
 
-    if (userText.startsWith("/switch")) {
+    if (userText === "/mysites" || userText === "/delete" || userText === "/switch") {
+      await handleMySites(chatId, env);
+      return;
+    }
+
+    if (userText.startsWith("/switch ")) {
       const parts = userText.trim().split(/\s+/);
-      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Usage: /switch 1"); return; }
+      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /switch followed by a website number."); return; }
       await handleSwitch(chatId, Number(parts[1]), env);
       return;
     }
 
-    if (userText === "/delete") {
-      await handleMySites(chatId, env);
-      await sendMessage(env.TELEGRAM_TOKEN, chatId, "Choose a number above, then send /delete followed by that number. Example: /delete 1");
-      return;
-    }
     if (userText.startsWith("/delete ")) {
       const parts = userText.trim().split(/\s+/);
-      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number, e.g. /delete 1."); return; }
+      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /delete followed by a website number."); return; }
       await handleDelete(chatId, Number(parts[1]), env);
       return;
     }
@@ -616,18 +616,18 @@ function escapeHtml(str) {
 }
 
 async function handleMySites(chatId, env) {
-  const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite."); return; }
-  const activeId = await env.SITES.get(`active_${chatId}`);
+  const sites = await env.SITES.get(\`sites_\${chatId}\`, "json") || [];
+  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite."); return; }
+  const activeId = await env.SITES.get(\`active_\${chatId}\`);
   const base = "https://website-bot.bobbyjohon8585.workers.dev";
-  let list = "🌐 *MY WEBSITES*\\n\\n";
+  let list = "🌐 *MY WEBSITES*\n\n";
   const buttons = [];
   sites.forEach((site,i) => {
     const status = site.paid ? "🟢 LIVE" : site.paymentStatus==="failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus==="pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
-    list += `*${i+1}. ${site.name || "Untitled website"}*\\n   ${status}${site.siteId===activeId?"  ← CURRENT":""}\\n   ${base}/site/${site.siteId}\\n\\n`;
+    list += \`*\${i+1}. \${site.name || "Untitled website"}*\n   \${status}\${site.siteId===activeId?"  ← CURRENT":""}\n   \${base}/site/\${site.siteId}\n\n\`;
     buttons.push([
-      { text: `✏️ Edit #${i+1}`, callback_data: `site_switch:${site.siteId}` },
-      { text: `🗑 Delete #${i+1}`, callback_data: `site_delete:${site.siteId}` }
+      { text: \`✏️ Edit\`, callback_data: \`site_switch:\${site.siteId}\` },
+      { text: \`🗑 Delete\`, callback_data: \`site_delete:\${site.siteId}\` }
     ]);
   });
   await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, list, buttons);
