@@ -616,7 +616,6 @@ async function handleImageUpload(message, chatId, env) {
       const jobId = generateId();
       await env.JOB_QUEUE.send({ jobId, chatId, userText: "Apply uploaded " + pendingImage.purpose, siteId: pendingImage.siteId, isTweak: true, isAssetOnly: true, assetPurpose: pendingImage.purpose, createdAt: Date.now() });
       const labels = { logo: "logo", favicon: "favicon", hero: "hero image", gallery: "gallery image" };
-      await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ ${labels[pendingImage.purpose]} received. I'm adding it to your website now — no edit credit will be used.`);
       return;
     }
     const tier = await env.SITES.get(`tier_${chatId}`, "json"), awaitingPlan = await env.SITES.get(`awaiting_plan_${chatId}`), activeId = await env.SITES.get(`active_${chatId}`);
@@ -1038,9 +1037,10 @@ async function processTweakJob(job,env){
   const base="https://website-bot.bobbyjohon8585.workers.dev";
   const changed=updated!==data.html;
   if(changed){data.html=updated;await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));}
-  const label=job.assetPurpose?({logo:"logo",favicon:"favicon",hero:"hero image",gallery:"gallery images"})[job.assetPurpose]:"saved images";
-  const status=changed?"applied to":"already present on";
-  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"✅ Your "+label+" are "+status+" your website. No edit credit was used.\\n"+base+"/site/"+job.siteId);
+  const labels={logo:"Logo",favicon:"Favicon",hero:"Hero image",gallery:"Gallery images"};
+  const label=job.assetPurpose?(labels[job.assetPurpose]||"Image"):"Images";
+  const resultLine=changed?"✅ "+label+" successfully added to your website.":"✅ "+label+" is already present on your website.";
+  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,resultLine+"\n\n[View updated website]("+base+"/site/"+job.siteId+")\n\nNo edit credit was used.");
   return;
  }
  const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(ensureUploadedAssetsApplied(generatedUpdate,data.assets||[]));
