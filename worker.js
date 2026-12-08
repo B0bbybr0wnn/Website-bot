@@ -1322,12 +1322,15 @@ Rules:
   console.log("Groq targeted edit budget:", JSON.stringify({ originalHtmlChars: currentHtml.length, contextChars: context.length, promptChars: prompt.length, estimatedInputTokens, maxCompletionTokens }));
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
-    body: JSON.stringify({ model: "openai/gpt-oss-120b", messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: maxCompletionTokens, temperature: 0.1 }),
+    body: JSON.stringify({ model: "openai/gpt-oss-120b", messages: [{ role: "user", content: prompt }], max_completion_tokens: maxCompletionTokens, temperature: 0.1 }),
     signal: AbortSignal.timeout(120000)
   });
   let data; try { data = await response.json(); } catch (_) { data = {}; }
   if (!response.ok) {
     const detail = String(data.error && data.error.message || "HTTP " + response.status);
+    if (/failed to validate json|failed_generation/i.test(detail)) {
+      console.error("Groq rejected constrained edit-patch JSON generation.", { status: response.status, detail: detail.slice(0, 350), failedGeneration: String(data.error && data.error.failed_generation || "").slice(0, 500) });
+    }
     if (response.status === 429 || /rate limit reached|tokens per minute|TPM/i.test(detail)) {
       const retryMatch = detail.match(/try again in\\s+([\\d.]+)s/i);
       const headerRetry = Number(response.headers.get("retry-after") || 0);
