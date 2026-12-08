@@ -406,6 +406,16 @@ _Reply /cancel to stop._`
       return;
     }
 
+    if (lower === "/applylogo") {
+      const activeId=await env.SITES.get(`active_${chatId}`);
+      if(!activeId){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select the website first with /mysites, then send /applylogo.");return;}
+      const siteData=await env.SITES.get(`site_${activeId}`,"json"),sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
+      const owned=sites.find(x=>String(x.siteId)===String(activeId)&&x.paid===true);
+      if(!owned||!siteData||String(siteData.ownerChatId||chatId)!==String(chatId)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I could not find your active paid website.");return;}
+      if(!(siteData.assets||[]).some(x=>x&&x.purpose==="logo"&&x.url)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I could not find a saved logo. Please send the image again with the caption: Logo.");return;}
+      const jobId=generateId();await env.JOB_QUEUE.send({jobId,chatId,userText:"Apply saved logo",siteId:activeId,isTweak:true,isAssetOnly:true,createdAt:Date.now()});
+      await sendMessage(env.TELEGRAM_TOKEN,chatId,"Applying your saved logo directly. This will not use an edit credit.");return;
+    }
     if (userText === "/mysites") {
       await handleMySites(chatId, env);
       return;
@@ -603,6 +613,18 @@ async function handleImageUpload(message, chatId, env) {
   }
 }
 
+function ensureUploadedLogoVisible(html, assets) {
+ if (typeof html !== "string" || !Array.isArray(assets)) return html;
+ const logos=assets.filter(x=>x&&x.purpose==="logo"&&typeof x.url==="string"&&x.url.indexOf("/media/")!==-1);
+ if(!logos.length)return html;
+ const logo=logos.sort((a,b)=>Number(b.uploadedAt||0)-Number(a.uploadedAt||0))[0];
+ if(html.includes(logo.url))return html;
+ const image='<img src="'+logo.url+'" alt="Logo" class="webpanda-customer-logo" style="display:block;max-width:180px;max-height:56px;width:auto;height:auto;object-fit:contain" loading="eager">';
+ if(/<nav\b[^>]*>/i.test(html))return html.replace(/<nav\b[^>]*>/i,m=>m+image);
+ if(/<header\b[^>]*>/i.test(html))return html.replace(/<header\b[^>]*>/i,m=>m+image);
+ if(/<body\b[^>]*>/i.test(html))return html.replace(/<body\b[^>]*>/i,m=>m+'<header style="padding:16px 5%;display:flex;align-items:center">'+image+'</header>');
+ return html;
+}
 function formatUploadedAssetBrief(assets) {
   if (!Array.isArray(assets) || !assets.length) return "";
   const lines = assets.slice(0, 20).map((asset, index) => `${index + 1}. Purpose: ${asset.purpose || "reference"}; public image URL: ${asset.url}`);
@@ -968,8 +990,15 @@ async function processNewSiteJob(job,env){
 async function processTweakJob(job,env){
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[],owned=sites.find(x=>x.siteId===job.siteId&&x.paid===true),data=await env.SITES.get(`site_${job.siteId}`,"json");
  if(!owned||!data||String(data.ownerChatId||job.chatId)!==String(job.chatId))throw Error("Site not found or ownership check failed");
- const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(generatedUpdate);
- const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${job.siteId}`);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
+ if(job.isAssetOnly){
+  const updated=ensureUploadedLogoVisible(data.html,data.assets||[]);
+  if(updated===data.html)throw Error("No saved logo asset could be inserted into the website");
+  data.html=updated;await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
+  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"✅ Your saved logo has been added to the website without using an edit credit.\nhttps://website-bot.bobbyjohon8585.workers.dev/site/"+job.siteId);
+  return;
+ }
+ const generatedUpdate=await generateTweak(data.html,job.userText,env,data.assets||[]);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(ensureUploadedLogoVisible(generatedUpdate,data.assets||[]));
+ const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,base+"/blog/"+job.siteId);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
  owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
  const remaining=Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed);
  const siteNumber=sites.findIndex(site=>String(site.siteId)===String(job.siteId))+1;
