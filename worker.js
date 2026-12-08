@@ -55,7 +55,25 @@ export default {
           await completeQueueJob(jobId, env);
           message.ack();
         } catch (err) { await releaseQueueJob(jobId, env); throw err; }
-      } catch (err) { console.error("Queue job error:", err.message); message.retry(); }
+      } catch (err) {
+        console.error("Queue job error:", err.message);
+        const attempts = Number(message.attempts || 1);
+        if (job.isTweak && attempts >= 3) {
+          try {
+            const sites = await env.SITES.get(`sites_${job.chatId}`, "json") || [];
+            const siteNumber = sites.findIndex(site => String(site.siteId) === String(job.siteId)) + 1;
+            const retryHint = siteNumber > 0 ? `You can try again with /edit${siteNumber}.` : "Open /mysites and select the website to try again.";
+            await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
+              `⚠️ I couldn't complete that website edit after several attempts. Your existing website has been kept safe. If the change wasn't applied, your edit credit was not used.\n\n${retryHint}\n\nIf the preview already shows your requested change, no need to submit it again.`);
+            message.ack();
+          } catch (notifyError) {
+            console.error("Could not notify user about failed edit:", notifyError.message);
+            message.retry({ delaySeconds: 60 });
+          }
+        } else {
+          message.retry({ delaySeconds: Math.min(60, attempts * 15) });
+        }
+      }
     }
   },
   async scheduled(event, env, ctx) {
@@ -1023,7 +1041,7 @@ IMPORTANT:
 
 EXISTING WEBSITE HTML:
 ${currentHtml}`;
-  return await callGemini(url, prompt);
+  return await callGemini(url, prompt, { compactOnRetry: true });
 }
 
 function isCompleteHtml(value) {
@@ -1036,18 +1054,18 @@ function isCompleteHtml(value) {
     /<\/html\s*>/i.test(html);
 }
 
-async function callGemini(url, prompt) {
-  for (let attempt = 0; attempt < 2; attempt++) {
+async function callGemini(url, prompt, options = {}) {
+  const maxAttempts = Math.max(1, Number(options.maxAttempts) || 3);
+  let requestPrompt = prompt;
+  let lastReason = "unknown";
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            maxOutputTokens: 65536,
-            thinkingConfig: { thinkingLevel: "LOW" }
-          },
+          contents: [{ parts: [{ text: requestPrompt }] }],
+          generationConfig: { maxOutputTokens: 65536, thinkingConfig: { thinkingLevel: "LOW" } },
           safetySettings: [
             { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
             { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
@@ -1056,29 +1074,46 @@ async function callGemini(url, prompt) {
           ]
         })
       });
-      const data = await response.json();
-      if (response.ok && data.candidates && data.candidates[0] && data.candidates[0].content) {
-        const parts = data.candidates[0].content.parts || [];
-        let code = parts.map(part => part.text || "").join("").trim();
+      let data;
+      try { data = await response.json(); } catch (_) { data = {}; }
+      if (response.ok && data.candidates?.[0]?.content) {
+        const candidate = data.candidates[0];
+        let code = (candidate.content.parts || []).map(part => part.text || "").join("").trim();
         code = code.replace(/^```(?:html)?\s*/i, "").replace(/\s*```$/i, "").trim();
         if (isCompleteHtml(code)) return code;
-        if (attempt === 0 && data.candidates[0].finishReason === "MAX_TOKENS") {
-          await new Promise(r => setTimeout(r, 1200));
+        lastReason = candidate.finishReason || data.promptFeedback?.blockReason || "incomplete response";
+        console.error("Gemini returned incomplete HTML:", JSON.stringify({
+          finishReason: lastReason, outputChars: code.length, promptChars: requestPrompt.length,
+          attempt: attempt + 1, maxAttempts, blockReason: data.promptFeedback?.blockReason || null
+        }));
+        if (attempt < maxAttempts - 1) {
+          if (options.compactOnRetry) {
+            requestPrompt = prompt + "\n\nRETRY REQUIREMENT: Your previous output was incomplete. Return the ENTIRE valid HTML document again, but make HTML, CSS, and JavaScript compact/minified to fit. Remove unnecessary whitespace and comments. Do not omit required content or functionality. Ensure </body> and </html> are present.";
+          }
+          await new Promise(resolve => setTimeout(resolve, 1200 * (attempt + 1)));
           continue;
         }
-        console.error("Gemini returned incomplete HTML:", data.candidates[0].finishReason || "unknown");
       } else {
-        console.error("Gemini API error:", response.status, data.error && data.error.message);
-        if ([429, 500, 503].includes(response.status) && attempt === 0) {
-          await new Promise(r => setTimeout(r, 2000));
+        lastReason = data.error?.message || data.promptFeedback?.blockReason || `HTTP ${response.status}`;
+        console.error("Gemini API error:", JSON.stringify({
+          status: response.status, reason: lastReason, promptChars: requestPrompt.length,
+          attempt: attempt + 1, maxAttempts
+        }));
+        if (attempt < maxAttempts - 1 && [429, 500, 502, 503, 504].includes(response.status)) {
+          await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
           continue;
         }
       }
       break;
     } catch (err) {
-      console.error("Gemini request failed:", err.message);
-      if (attempt === 0) await new Promise(r => setTimeout(r, 2000));
+      lastReason = err?.message || "request failed";
+      console.error("Gemini request failed:", JSON.stringify({ reason: lastReason, attempt: attempt + 1, maxAttempts }));
+      if (attempt < maxAttempts - 1) {
+        await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+        continue;
+      }
     }
   }
+  console.error("Gemini generation exhausted retries:", lastReason);
   return "⏳ *WebPanda is busy right now.* Please try again in a minute.";
 }
