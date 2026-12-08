@@ -7,10 +7,10 @@ export default {
       return await handlePaystackWebhook(request, env);
     }
 
+    const blogPostMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)\/([a-z0-9-]+)$/i);
+    if (blogPostMatch && request.method === "GET") return await handleBlogPostPage(blogPostMatch[1],blogPostMatch[2],env);
     const blogMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)$/);
-    if (blogMatch && request.method === "GET") {
-      return await handleBlogPage(blogMatch[1], env);
-    }
+    if (blogMatch && request.method === "GET") return await handleBlogPage(blogMatch[1],env);
 
     const siteMatch = url.pathname.match(/^\/site\/([a-zA-Z0-9]+)$/);
     if (siteMatch && request.method === "GET") {
@@ -177,22 +177,16 @@ async function handleUpdate(update, env) {
     }
 
     if (userText.startsWith("/switch")) {
-      const parts = userText.split(" ");
-      if (!parts[1]) {
-        await sendMessage(env.TELEGRAM_TOKEN, chatId, `Usage: /switch 1`);
-        return;
-      }
-      await handleSwitch(chatId, parseInt(parts[1]), env);
+      const parts = userText.trim().split(/\s+/);
+      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Usage: /switch 1"); return; }
+      await handleSwitch(chatId, Number(parts[1]), env);
       return;
     }
 
     if (userText.startsWith("/delete")) {
-      const parts = userText.split(" ");
-      if (!parts[1]) {
-        await sendMessage(env.TELEGRAM_TOKEN, chatId, `Usage: /delete 1`);
-        return;
-      }
-      await handleDelete(chatId, parseInt(parts[1]), env);
+      const parts = userText.trim().split(/\s+/);
+      if (!/^\d+$/.test(parts[1] || "")) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Usage: /delete 1"); return; }
+      await handleDelete(chatId, Number(parts[1]), env);
       return;
     }
 
@@ -291,97 +285,28 @@ async function handleUpdate(update, env) {
   }
 }
 
-async function handleDomainSearch(chatId, rawName, env) {
-  const name = rawName.toLowerCase().trim().replace(/[^a-z0-9-]/g, "");
-  if (!name || name.length < 2) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "❌ Invalid name. Try again: /buydomain");
-    return;
-  }
-
-  await env.SITES.delete(`domainmode_${chatId}`);
-  await sendMessage(env.TELEGRAM_TOKEN, chatId, `🔍 Checking "${name}"...`);
-
-  const extensions = [
-    { ext: ".com", price: 20000, rdap: `https://rdap.verisign.com/com/v1/domain/${name}.com` },
-    { ext: ".net", price: 20000, rdap: `https://rdap.verisign.com/net/v1/domain/${name}.net` },
-    { ext: ".org", price: 20000, rdap: `https://rdap.publicinterestregistry.org/rdap/domain/${name}.org` },
-    { ext: ".io", price: 20000, rdap: `https://rdap.identitydigital.services/rdap/domain/${name}.io` },
-    { ext: ".dev", price: 20000, rdap: `https://www.registry.google/rdap/domain/${name}.dev` },
-    { ext: ".com.ng", price: 25000, rdap: `https://rdap.nic.net.ng/domain/${name}.com.ng` }
-  ];
-
-  const results = await Promise.all(
-    extensions.map(async (e) => {
-      try {
-        const res = await fetch(e.rdap, {
-          headers: { "Accept": "application/rdap+json" },
-          redirect: "follow"
-        });
-
-        let available = res.status === 404;
-
-        if (!available && res.status === 200) {
-          try {
-            const text = await res.text();
-            if (text.includes('"errorCode":404') || text.includes("NOT_FOUND") || text.includes("not found")) {
-              available = true;
-            }
-          } catch (e) {}
-        }
-
-        return { ...e, available };
-      } catch (err) {
-        return { ...e, available: null };
-      }
-    })
-  );
-
-  const available = results.filter(r => r.available === true);
-
-  let list = "";
-  results.forEach(r => {
-    if (r.available === true) list += `✅ ${name}${r.ext} — ₦${r.price.toLocaleString()}\n`;
-    else if (r.available === false) list += `❌ ${name}${r.ext}\n`;
-    else list += `⚠️ ${name}${r.ext}\n`;
-  });
-
-  list += `\nSelect one to order:`;
-
-  const buttons = [];
-  if (available.length > 0) {
-    for (let i = 0; i < available.length; i += 2) {
-      const row = [];
-      row.push({ text: `✅ ${available[i].ext}`, callback_data: `order_${name}${available[i].ext}` });
-      if (available[i + 1]) {
-        row.push({ text: `✅ ${available[i + 1].ext}`, callback_data: `order_${name}${available[i + 1].ext}` });
-      }
-      buttons.push(row);
-    }
-  }
-  buttons.push([{ text: "🔄 Try Another", callback_data: "try_another" }]);
-
-  await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, list, buttons);
+async function handleDomainSearch(chatId,rawName,env){
+ const input=String(rawName||"").trim().toLowerCase(),name=input.replace(/\.(com\.ng|com|net|org|io|dev)$/i,"");
+ if(name.length<2||name.length>63||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Invalid domain name. Use 2–63 letters, numbers or internal hyphens.");return}
+ await env.SITES.delete(`domainmode_${chatId}`);await sendMessage(env.TELEGRAM_TOKEN,chatId,`🔍 Checking "${name}"...`);
+ const exts=[
+ {ext:".com",price:20000,rdap:`https://rdap.verisign.com/com/v1/domain/${name}.com`},
+ {ext:".net",price:20000,rdap:`https://rdap.verisign.com/net/v1/domain/${name}.net`},
+ {ext:".org",price:20000,rdap:`https://rdap.publicinterestregistry.org/rdap/domain/${name}.org`},
+ {ext:".io",price:20000,rdap:`https://rdap.identitydigital.services/rdap/domain/${name}.io`},
+ {ext:".dev",price:20000,rdap:`https://www.registry.google/rdap/domain/${name}.dev`},
+ {ext:".com.ng",price:25000,rdap:`https://rdap.nic.net.ng/domain/${name}.com.ng`}];
+ const results=await Promise.all(exts.map(async e=>{try{const r=await fetch(e.rdap,{headers:{Accept:"application/rdap+json, application/json"},signal:AbortSignal.timeout(8000)});const ct=(r.headers.get("content-type")||"").toLowerCase(),raw=await r.text();let d=null;try{d=JSON.parse(raw)}catch(_){}if(r.status===200)return {...e,available:false};if(r.status===404&&d&&Number(d.errorCode)===404&&ct.includes("json"))return {...e,available:true};return {...e,available:null}}catch(_){return {...e,available:null}}}));
+ const avail=results.filter(x=>x.available===true);let list="";results.forEach(x=>{list+=x.available===true?`✅ ${name}${x.ext} — ₦${x.price.toLocaleString()}\n`:x.available===false?`❌ ${name}${x.ext} (registered)\n`:`⚠️ ${name}${x.ext} (could not verify)\n`});list+=avail.length?"\nSelect an available domain for a manual registration order:":"\nNo domain was confirmed available. Try another name or check again later.";
+ const buttons=[];for(let i=0;i<avail.length;i+=2){const row=[{text:`✅ ${avail[i].ext}`,callback_data:`order_${name}${avail[i].ext}`}];if(avail[i+1])row.push({text:`✅ ${avail[i+1].ext}`,callback_data:`order_${name}${avail[i+1].ext}`});buttons.push(row)}buttons.push([{text:"🔄 Try Another",callback_data:"try_another"}]);await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,list,buttons)
 }
 
-async function handlePickDomain(chatId, domain, env) {
-  const validExts = [".com", ".net", ".org", ".io", ".dev", ".com.ng"];
-  const ext = validExts.find(e => domain.endsWith(e));
-  if (!ext) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "❌ Invalid. Use /buydomain.");
-    return;
-  }
-
-  const price = ext === ".com.ng" ? 25000 : 20000;
-
-  const paystackData = await initPaystack(chatId, price, env.PAYSTACK_SECRET_KEY, null, "domain", domain);
-  if (paystackData && paystackData.authorization_url) {
-    const shortUrl = await shortenUrl(paystackData.authorization_url);
-    await sendMessage(env.TELEGRAM_TOKEN, chatId,
-      `💳 *${domain}*\n₦${price.toLocaleString()}\n\nPay here:\n${shortUrl}`
-    );
-  } else {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "❌ Failed. Reply /support");
-  }
+async function handlePickDomain(chatId,domain,env){
+ const exts=[".com.ng",".com",".net",".org",".io",".dev"],ext=exts.find(x=>domain.endsWith(x)),name=ext?domain.slice(0,-ext.length):"";
+ if(!ext||name.length<2||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Invalid domain selection. Search again with /buydomain.");return}
+ const price=ext===".com.ng"?25000:20000,data=await initPaystack(chatId,price,env.PAYSTACK_SECRET_KEY,null,"domain",domain,null,env);
+ if(data?.authorization_url)await sendMessage(env.TELEGRAM_TOKEN,chatId,`💳 *${domain}*\n₦${price.toLocaleString()}\n\nManual registration order; availability is subject to final registrar confirmation.\n\nPay here:\n${await shortenUrl(data.authorization_url)}`);
+ else await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Payment link could not be created. No order was placed.")
 }
 
 async function shortenUrl(longUrl) {
@@ -437,37 +362,14 @@ async function sendStartMessage(chatId, env) {
   await sendMessage(env.TELEGRAM_TOKEN, chatId, menu);
 }
 
-async function handleAddPost(chatId, text, env) {
-  const activeId = await env.SITES.get(`active_${chatId}`);
-  if (!activeId) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You need a live blog site first.");
-    return;
-  }
-  const siteData = await env.SITES.get(`site_${activeId}`, "json");
-  if (!siteData || !siteData.html.includes("/blog/")) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "Your active site doesn't have a blog.");
-    return;
-  }
-  const parts = text.split("|");
-  if (parts.length < 2) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, `❌ Format: /addpost Title | Body text`);
-    return;
-  }
-  const title = parts[0].trim();
-  const body = parts.slice(1).join("|").trim();
-  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").substring(0, 50);
-
-  try {
-    await env.BLOG_DB.prepare(
-      "INSERT INTO posts (site_id, title, slug, body, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).bind(activeId, title, slug, body, Date.now()).run();
-
-    const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Post added!\n\n${baseUrl}/blog/${activeId}`);
-  } catch (err) {
-    console.error("Add post error:", err.message);
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "❌ Failed. Reply /support.");
-  }
+async function handleAddPost(chatId,text,env){
+ const active=await env.SITES.get(`active_${chatId}`),sites=await env.SITES.get(`sites_${chatId}`,"json")||[],owned=sites.find(x=>x.siteId===active&&x.paid===true);
+ if(!owned){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select one of your paid websites first with /mysites and /switch N.");return}
+ const data=await env.SITES.get(`site_${active}`,"json");if(!data?.html?.includes("/blog/")){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Your active site doesn't have a blog section.");return}
+ const parts=text.split("|");if(parts.length<2){await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Format: /addpost Title | Body text");return}
+ const title=parts[0].trim(),body=parts.slice(1).join("|").trim();if(!title||!body||title.length>160||body.length>20000){await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Add a title (max 160 characters) and body (max 20,000 characters).");return}
+ const base=title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").substring(0,60)||"post";
+ try{const q=await env.BLOG_DB.prepare("SELECT slug FROM posts WHERE site_id=? AND slug LIKE ?").bind(active,`${base}%`).all();const used=new Set((q.results||[]).map(x=>x.slug));let slug=base,n=2;while(used.has(slug))slug=`${base}-${n++}`;await env.BLOG_DB.prepare("INSERT INTO posts(site_id,title,slug,body,created_at) VALUES(?,?,?,?,?)").bind(active,title,slug,body,Date.now()).run();await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Post published!\n\nhttps://website-bot.bobbyjohon8585.workers.dev/blog/${active}/${slug}`)}catch(e){console.error("Add post:",e.message);await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Could not publish this post. Please try again or /support.")}
 }
 
 async function handleListPosts(chatId, env) {
@@ -508,6 +410,12 @@ async function handleDeletePost(chatId, postId, env) {
   }
 }
 
+async function handleBlogPostPage(siteId,slug,env){
+ try{const p=await env.BLOG_DB.prepare("SELECT title,slug,body,created_at FROM posts WHERE site_id=? AND slug=? LIMIT 1").bind(siteId,slug).first();if(!p)return new Response("Post not found",{status:404});
+ const date=new Date(p.created_at).toLocaleDateString(),body=escapeHtml(p.body).replace(/\r?\n/g,"<br>");
+ const html=`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="${escapeHtml(String(p.body).slice(0,155))}"><title>${escapeHtml(p.title)} | Blog</title><style>*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;max-width:760px;margin:auto;padding:clamp(24px,6vw,64px) 20px;background:#fafafa;color:#202124;line-height:1.75}.back{display:inline-block;margin-bottom:32px;color:#d95d00;text-decoration:none;font-weight:600}article{background:#fff;padding:clamp(24px,5vw,48px);border:1px solid #eee;border-radius:18px}h1{font-size:clamp(30px,6vw,46px);line-height:1.12;letter-spacing:-.04em;margin:0 0 14px}time{color:#777;font-size:14px}.content{margin-top:30px;overflow-wrap:anywhere}</style></head><body><a class="back" href="/blog/${siteId}">← All posts</a><article><h1>${escapeHtml(p.title)}</h1><time>${date}</time><div class="content">${body}</div></article></body></html>`;
+ return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8"}})}catch(e){console.error("Blog post page:",e.message);return new Response("Blog error",{status:500})}
+}
 async function handleBlogPage(siteId, env) {
   try {
     const result = await env.BLOG_DB.prepare(
@@ -548,40 +456,25 @@ async function handleMySites(chatId, env) {
   let list = "🌐 *Your Websites:*\n\n";
   sites.forEach((s, i) => {
     const isActive = s.siteId === activeId ? " ⬅️" : "";
-    const status = s.paid ? `✅ ${s.tweaksLimit - s.tweaksUsed} edits` : `⏳ Preview`;
+    const status = s.paid ? `✅ ${Math.max(0,(s.tweaksLimit||0)-(s.tweaksUsed||0))} edits` : `⏳ Preview · payment pending`;
     list += `*${i + 1}.* ${s.name} — ${status}${isActive}\n${baseUrl}/site/${s.siteId}\n\n`;
   });
   list += "`/switch N` · `/delete N`";
   await sendMessage(env.TELEGRAM_TOKEN, chatId, list);
 }
 
-async function handleSwitch(chatId, index, env) {
-  const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-  if (index < 1 || index > sites.length) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "Invalid. /mysites");
-    return;
-  }
-  const site = sites[index - 1];
-  await env.SITES.put(`active_${chatId}`, site.siteId);
-  await sendMessage(env.TELEGRAM_TOKEN, chatId,
-    `✅ Now editing: *${site.name}*\n${site.tweaksLimit - site.tweaksUsed} edits remaining.`
-  );
+async function handleSwitch(chatId,index,env){
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Invalid website number. Use /mysites.");return}
+ const site=sites[index-1],stored=await env.SITES.get(`site_${site.siteId}`,"json");if(!stored){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Website record unavailable. Refresh with /mysites.");return}
+ await env.SITES.put(`active_${chatId}`,site.siteId);await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now editing: *${site.name}*\n${Math.max(0,(site.tweaksLimit||0)-(site.tweaksUsed||0))} edits remaining.`)
 }
 
-async function handleDelete(chatId, index, env) {
-  const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-  if (index < 1 || index > sites.length) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "Invalid. /mysites");
-    return;
-  }
-  const site = sites[index - 1];
-  sites.splice(index - 1, 1);
-  await env.SITES.put(`sites_${chatId}`, JSON.stringify(sites));
-  await env.SITES.delete(`site_${site.siteId}`);
-  try { await env.BLOG_DB.prepare("DELETE FROM posts WHERE site_id = ?").bind(site.siteId).run(); } catch (e) {}
-  const activeId = await env.SITES.get(`active_${chatId}`);
-  if (activeId === site.siteId) await env.SITES.delete(`active_${chatId}`);
-  await sendMessage(env.TELEGRAM_TOKEN, chatId, `🗑️ Deleted: *${site.name}*`);
+async function handleDelete(chatId,index,env){
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Invalid website number. Use /mysites.");return}
+ const site=sites[index-1];sites.splice(index-1,1);await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));await env.SITES.delete(`site_${site.siteId}`);
+ try{await env.BLOG_DB.prepare("DELETE FROM posts WHERE site_id=?").bind(site.siteId).run()}catch(e){console.error("Blog cleanup:",e.message)}
+ if(await env.SITES.get(`active_${chatId}`)===site.siteId){if(sites.length)await env.SITES.put(`active_${chatId}`,sites[0].siteId);else await env.SITES.delete(`active_${chatId}`)}
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,`🗑️ Deleted: *${site.name}*`)
 }
 
 async function handleCancel(chatId, env) {
@@ -594,165 +487,82 @@ async function handleCancel(chatId, env) {
   }
 }
 
-async function handlePayTweak(chatId, env) {
-  const activeId = await env.SITES.get(`active_${chatId}`);
-  if (!activeId) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "No active site.");
-    return;
-  }
-  const paystackData = await initPaystack(chatId, 3000, env.PAYSTACK_SECRET_KEY, null, "tweak");
-  if (paystackData && paystackData.authorization_url) {
-    const shortUrl = await shortenUrl(paystackData.authorization_url);
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, `💳 ₦3,000 for 5 edits\n\nPay here:\n${shortUrl}`);
-  } else {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "❌ Failed.");
-  }
+async function handlePayTweak(chatId,env){
+ const active=await env.SITES.get(`active_${chatId}`),sites=await env.SITES.get(`sites_${chatId}`,"json")||[],site=sites.find(x=>x.siteId===active&&x.paid===true);
+ if(!site){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select one of your paid websites first with /mysites and /switch N.");return}
+ const p=await initPaystack(chatId,3000,env.PAYSTACK_SECRET_KEY,null,"tweak",null,active,env);
+ if(p?.authorization_url)await sendMessage(env.TELEGRAM_TOKEN,chatId,`💳 ₦3,000 for 5 additional edits on *${site.name}*\n\nPay here:\n${await shortenUrl(p.authorization_url)}`);
+ else await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ Payment link could not be created. Please try again.")
 }
 
-async function handleTweakRequest(chatId, userText, site, env) {
-  if (site.tweaksUsed >= site.tweaksLimit) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, `🔒 Edits used. Pay ₦3,000 for 5 more: /pay_tweak`);
-    return;
-  }
-  await env.JOB_QUEUE.send({
-    jobId: generateId(), chatId, userText, siteId: site.siteId, isTweak: true, createdAt: Date.now()
-  });
-  await sendMessage(env.TELEGRAM_TOKEN, chatId, "⏳ Applying changes... up to 3 minutes.");
+async function handleTweakRequest(chatId,userText,site,env){
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[],owned=sites.find(x=>x.siteId===site.siteId&&x.paid===true);
+ if(!owned){await sendMessage(env.TELEGRAM_TOKEN,chatId,"This website is still a preview. Complete payment before requesting edits.");return}
+ if((owned.tweaksUsed||0)>=(owned.tweaksLimit||0)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"🔒 Your free edits have been used. Pay ₦3,000 for 5 more: /pay_tweak");return}
+ await env.JOB_QUEUE.send({jobId:generateId(),chatId,userText,siteId:owned.siteId,isTweak:true,createdAt:Date.now()});await sendMessage(env.TELEGRAM_TOKEN,chatId,"⏳ Applying changes... up to 3 minutes.")
 }
 
-async function processNewSiteJob(job, env) {
-  const websiteCode = await generateWebsite(job.userText, job.tier, env.GEMINI_API_KEY);
-  if (!isCompleteHtml(websiteCode)) throw new Error("Gemini returned incomplete website HTML");
-
-  const siteId = generateId();
-  const siteName = job.userText.substring(0, 30);
-  const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
-  const finalHtml = websiteCode.replace(/BLOG_URL_PLACEHOLDER/g, `${baseUrl}/blog/${siteId}`);
-
-  await env.SITES.put(`site_${siteId}`, JSON.stringify({ html: finalHtml, paid: false }));
-
-  const sites = await env.SITES.get(`sites_${job.chatId}`, "json") || [];
-  sites.push({ siteId, tier: job.tier, price: job.price, name: siteName, tweaksUsed: 0, tweaksLimit: 0, paid: false, createdAt: Date.now() });
-  await env.SITES.put(`sites_${job.chatId}`, JSON.stringify(sites));
-
-  const paystackData = await initPaystack(job.chatId, job.price, env.PAYSTACK_SECRET_KEY, siteId);
-  if (!paystackData || !paystackData.authorization_url) {
-    await sendMessage(env.TELEGRAM_TOKEN, job.chatId, "❌ Failed. /support");
-    return;
-  }
-
-  const shortUrl = await shortenUrl(paystackData.authorization_url);
-  await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
-    `✅ Preview: ${baseUrl}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\nPay here:\n${shortUrl}`
-  );
+async function processNewSiteJob(job,env){
+ const html=await generateWebsite(job.userText,job.tier,env.GEMINI_API_KEY);if(!isCompleteHtml(html))throw Error("Gemini returned incomplete website HTML");
+ const siteId=generateId(),name=job.userText.substring(0,30),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
+ await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
+ const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
+ if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
+ const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",createdAt:Date.now()});await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
+ await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\nPayment pending verification:\n${await shortenUrl(p.authorization_url)}\n\nUse /mysites to manage this preview.`)
 }
 
-async function processTweakJob(job, env) {
-  const siteData = await env.SITES.get(`site_${job.siteId}`, "json");
-  if (!siteData) throw new Error("not found");
-
-  const updatedHtml = await generateTweak(siteData.html, job.userText, env.GEMINI_API_KEY);
-  if (!isCompleteHtml(updatedHtml)) throw new Error("Gemini returned incomplete tweaked HTML");
-
-  const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
-  siteData.html = updatedHtml.replace(/BLOG_URL_PLACEHOLDER/g, `${baseUrl}/blog/${job.siteId}`);
-  await env.SITES.put(`site_${job.siteId}`, JSON.stringify(siteData));
-
-  const sites = await env.SITES.get(`sites_${job.chatId}`, "json") || [];
-  const site = sites.find(s => s.siteId === job.siteId);
-  if (site) { site.tweaksUsed++; await env.SITES.put(`sites_${job.chatId}`, JSON.stringify(sites)); }
-
-  await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
-    `✅ Changes applied!\n${baseUrl}/site/${job.siteId}\n\n${site.tweaksLimit - site.tweaksUsed} edits remaining.`
-  );
+async function processTweakJob(job,env){
+ const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[],owned=sites.find(x=>x.siteId===job.siteId&&x.paid===true),data=await env.SITES.get(`site_${job.siteId}`,"json");
+ if(!owned||!data||String(data.ownerChatId||job.chatId)!==String(job.chatId))throw Error("Site not found or ownership check failed");
+ const updated=await generateTweak(data.html,job.userText,env.GEMINI_API_KEY);if(!isCompleteHtml(updated))throw Error("Gemini returned incomplete tweaked HTML");
+ const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${job.siteId}`);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
+ owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
+ await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Changes applied!\n${base}/site/${job.siteId}\n\n${Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed)} edits remaining.`)
 }
 
-async function handlePaystackWebhook(request, env) {
-  try {
-    const rawBody = await request.text();
-    const body = JSON.parse(rawBody);
-    const encoder = new TextEncoder();
-    const cryptoKey = await crypto.subtle.importKey("raw", encoder.encode(env.PAYSTACK_SECRET_KEY), { name: "HMAC", hash: "SHA-512" }, false, ["sign"]);
-    const sigBuf = await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(rawBody));
-    const hash = Array.from(new Uint8Array(sigBuf)).map(b => b.toString(16).padStart(2, "0")).join("");
-    if (hash !== request.headers.get("x-paystack-signature")) return new Response("Invalid", { status: 401 });
-
-    if (body.event === "charge.success") {
-      const m = body.data.metadata || {};
-      const chatId = m.chatId;
-      if (!chatId) return new Response("OK", { status: 200 });
-
-      if (m.type === "tweak") {
-        const activeId = await env.SITES.get(`active_${chatId}`);
-        if (activeId) {
-          const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-          const site = sites.find(s => s.siteId === activeId);
-          if (site) { site.tweaksLimit += 5; await env.SITES.put(`sites_${chatId}`, JSON.stringify(sites)); }
-        }
-        await sendMessage(env.TELEGRAM_TOKEN, chatId, `🎉 5 more edits unlocked.`);
-        return new Response("OK", { status: 200 });
-      }
-
-      if (m.type === "domain" && m.domain) {
-        await sendMessage(env.TELEGRAM_TOKEN, "6778703420",
-          `🔔 Domain order: *${m.domain}*\nChat: \`${chatId}\``
-        );
-        await sendMessage(env.TELEGRAM_TOKEN, chatId,
-          `🎉 Paid! Registering *${m.domain}*. Takes 1-2 hours.`
-        );
-        return new Response("OK", { status: 200 });
-      }
-
-      if (m.siteId) {
-        const sd = await env.SITES.get(`site_${m.siteId}`, "json");
-        if (sd) { sd.paid = true; await env.SITES.put(`site_${m.siteId}`, JSON.stringify(sd)); }
-
-        const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-        const site = sites.find(s => s.siteId === m.siteId);
-        if (site) {
-          site.paid = true; site.tweaksUsed = 0; site.tweaksLimit = 3;
-          await env.SITES.put(`sites_${chatId}`, JSON.stringify(sites));
-          await env.SITES.put(`active_${chatId}`, m.siteId);
-        }
-
-        const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
-        const hasBlog = sd && sd.html.includes("/blog/");
-
-        let msg = `🎉 *Your site is live!*\n\n`;
-        msg += `🔗 ${baseUrl}/site/${m.siteId}\n`;
-        if (hasBlog) msg += `📝 Blog: ${baseUrl}/blog/${m.siteId}\n`;
-        msg += `\n⚠️ _This is a temporary link — not something you'd share with customers._\n\n`;
-        msg += `🌐 Want a professional address like *yourbusiness.com*?\nReply /buydomain to get one.\n\n`;
-        msg += `✏️ You also have 3 free edits — just describe any change.`;
-
-        await sendMessage(env.TELEGRAM_TOKEN, chatId, msg);
-      }
-    }
-    return new Response("OK", { status: 200 });
-  } catch (error) {
-    console.error("Webhook error:", error.message);
-    return new Response("Error", { status: 500 });
-  }
+async function handlePaystackWebhook(request,env){
+ let reference=null,claimed=false;
+ try{
+  const raw=await request.text(),sig=request.headers.get("x-paystack-signature")||"",enc=new TextEncoder(),key=await crypto.subtle.importKey("raw",enc.encode(env.PAYSTACK_SECRET_KEY),{name:"HMAC",hash:"SHA-512"},false,["sign"]);
+  const digest=await crypto.subtle.sign("HMAC",key,enc.encode(raw)),expected=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
+  if(!constantTimeEqual(expected,sig.toLowerCase()))return new Response("Invalid signature",{status:401});
+  const event=JSON.parse(raw);if(event.event!=="charge.success"||!event.data?.reference)return new Response("Ignored",{status:200});reference=String(event.data.reference);
+  const pending=await env.SITES.get(`pending_payment_${reference}`,"json");if(!pending||pending.reference!==reference)return new Response("Unknown payment reference",{status:400});
+  const vr=await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,{headers:{Authorization:`Bearer ${env.PAYSTACK_SECRET_KEY}`,Accept:"application/json"},signal:AbortSignal.timeout(10000)}),payload=await vr.json(),v=payload?.data;
+  if(!vr.ok||!payload.status||!v||v.status!=="success"||Number(v.amount)!==Number(pending.amountKobo)||String(v.currency).toUpperCase()!=="NGN"||String(v.reference)!==reference)return new Response("Payment verification failed",{status:400});
+  const m=v.metadata||{};if(String(m.chatId)!==String(pending.chatId)||String(m.purchaseType)!==String(pending.type)||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
+  await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS payment_events(reference TEXT PRIMARY KEY,chat_id TEXT NOT NULL,purchase_type TEXT NOT NULL,amount_kobo INTEGER NOT NULL,currency TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL)").run();
+  const claim=await env.BLOG_DB.prepare("INSERT OR IGNORE INTO payment_events(reference,chat_id,purchase_type,amount_kobo,currency,status,created_at) VALUES(?,?,?,?,?,'processing',?)").bind(reference,String(pending.chatId),pending.type,Number(pending.amountKobo),"NGN",Date.now()).run();
+  if(!claim.meta||Number(claim.meta.changes)!==1)return new Response("Already processed",{status:200});claimed=true;const chat=pending.chatId;
+  if(pending.type==="tweak"){
+   const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.targetSiteId&&x.paid===true);if(!site)throw Error("Tweak target ownership check failed");
+   site.tweaksLimit=Math.max(0,Number(site.tweaksLimit)||0)+5;await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed. 5 additional edits unlocked for *${site.name}*.`);
+  }else if(pending.type==="domain"){
+   await env.SITES.put(`domain_order_${reference}`,JSON.stringify({reference,chatId:String(chat),domain:pending.domain,amountKobo:Number(pending.amountKobo),status:"paid_pending_manual_registration",createdAt:Date.now()}),{expirationTtl:31536000});
+   await sendMessage(env.TELEGRAM_TOKEN,"6778703420",`🔔 *PAID DOMAIN ORDER*\nDomain: *${pending.domain}*\nChat: ${chat}\nReference: ${reference}\nStatus: Awaiting manual registrar confirmation.`);
+   await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed for *${pending.domain}*. Order recorded and awaiting manual registration. We'll update you after registrar confirmation. Reference: ${reference}`);
+  }else if(pending.type==="site"){
+   const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.siteId),sd=await env.SITES.get(`site_${pending.siteId}`,"json");
+   if(!site||!sd||String(sd.ownerChatId)!==String(chat))throw Error("Site ownership verification failed");
+   sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));await env.SITES.put(`active_${chat}`,pending.siteId);
+   const base="https://website-bot.bobbyjohon8585.workers.dev";let msg=`🎉 *Payment confirmed — your site is live!*\n\n🔗 ${base}/site/${pending.siteId}\n`;if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
+  }else throw Error("Unsupported payment type");
+  await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed' WHERE reference=?").bind(reference).run();await env.SITES.delete(`pending_payment_${reference}`);return new Response("OK",{status:200});
+ }catch(e){console.error("Webhook processing error:",e.message);if(claimed&&reference){try{await env.BLOG_DB.prepare("DELETE FROM payment_events WHERE reference=? AND status='processing'").bind(reference).run()}catch(x){console.error("Payment claim rollback failed:",x.message)}}return new Response("Webhook processing failed",{status:500})}
 }
+function constantTimeEqual(a,b){if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
 
-async function initPaystack(chatId, amount, secretKey, siteId, type, domain) {
-  try {
-    const metadata = { chatId };
-    if (type === "tweak") metadata.type = "tweak";
-    else if (type === "domain") { metadata.type = "domain"; metadata.domain = domain; }
-    else metadata.siteId = siteId;
-
-    const response = await fetch("https://api.paystack.co/transaction/initialize", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${secretKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ email: `user${chatId}@webpanda.app`, amount: amount * 100, currency: "NGN", metadata })
-    });
-    const data = await response.json();
-    return data.data;
-  } catch (error) {
-    console.error("Paystack init error:", error.message);
-    return null;
-  }
+async function initPaystack(chatId,amount,secretKey,siteId,type,domain,targetSiteId,env){
+ try{
+  if(!env||!secretKey||!Number.isFinite(Number(amount))||Number(amount)<=0)return null;
+  const amountKobo=Math.round(Number(amount)*100),purchaseType=type||"site",metadata={chatId:String(chatId),purchaseType,expectedAmountKobo:amountKobo,currency:"NGN"};
+  if(purchaseType==="tweak")metadata.targetSiteId=String(targetSiteId||"");else if(purchaseType==="domain")metadata.domain=String(domain||"");else metadata.siteId=String(siteId||"");
+  const res=await fetch("https://api.paystack.co/transaction/initialize",{method:"POST",headers:{Authorization:`Bearer ${secretKey}`,"Content-Type":"application/json"},body:JSON.stringify({email:`user${chatId}@webpanda.app`,amount:amountKobo,currency:"NGN",metadata}),signal:AbortSignal.timeout(10000)}),out=await res.json();
+  if(!res.ok||!out.status||!out.data?.authorization_url||!out.data?.reference){console.error("Paystack init:",res.status,out.message);return null}
+  const p={reference:String(out.data.reference),chatId:String(chatId),type:purchaseType,siteId:siteId?String(siteId):null,targetSiteId:targetSiteId?String(targetSiteId):null,domain:domain?String(domain):null,amountKobo,currency:"NGN",createdAt:Date.now()};
+  await env.SITES.put(`pending_payment_${p.reference}`,JSON.stringify(p),{expirationTtl:604800});return out.data;
+ }catch(e){console.error("Paystack init error:",e.message);return null}
 }
 
 function generateId() {
