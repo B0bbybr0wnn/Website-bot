@@ -601,15 +601,15 @@ function escapeHtml(str) {
 
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
-  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite."); return; }
+  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite."); return; }
   const activeId = await env.SITES.get(`active_${chatId}`);
   const base = "https://website-bot.bobbyjohon8585.workers.dev";
-  let list = "🌐 *MY WEBSITES*\\n\\n";
+  let list = "🌐 *MY WEBSITES*\n\n";
   sites.forEach((site,i) => {
     const status = site.paid ? "🟢 LIVE" : site.paymentStatus==="failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus==="pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
-    list += `*${i+1}. ${site.name || "Untitled website"}*\\n   ${status}${site.siteId===activeId?"  ← CURRENT":""}\\n   ${base}/site/${site.siteId}\\n   ↳ /switch ${i+1} — Edit this website\\n   ↳ /delete ${i+1} — Delete this website\\n\\n`;
+    list += `*${i+1}. ${site.name || "Untitled website"}*\n   ${status}${site.siteId===activeId?"  ← CURRENT":""}\n   ${base}/site/${site.siteId}\n   ↳ /switch ${i+1} — Edit this website\n   ↳ /delete ${i+1} — Delete this website\n\n`;
   });
-  list += "Use the Switch or Delete command directly under the website you want to manage.\\nDeletion asks you to confirm before anything is removed.";
+  list += "Use the Switch or Delete command directly under the website you want to manage.\nDeletion asks you to confirm before anything is removed.";
   await sendMessage(env.TELEGRAM_TOKEN,chatId,list);
 }
 async function handleSwitch(chatId,index,env){
