@@ -292,11 +292,11 @@ async function handleUpdate(update, env) {
         env.TELEGRAM_TOKEN,
         chatId,
         `➕ *New Website*\n\nChoose a plan by tapping one of the buttons below.\n\nAfter selecting, send your website brief in your next message.\n/cancel — Cancel this setup.`,
-        [
-          [{ text: "🟩 Starter — ₦50,000", callback_data: "select_starter" }],
-          [{ text: "🟦 Business — ₦85,000", callback_data: "select_business" }],
-          [{ text: "🟪 Complex — ₦180,000", callback_data: "select_complex" }]
-        ]
+        [[
+          { text: "▪️ Starter — ₦50,000", callback_data: "select_starter" },
+          { text: "▪️ Business — ₦85,000", callback_data: "select_business" },
+          { text: "▪️ Complex — ₦180,000", callback_data: "select_complex" }
+        ]]
       );
       return;
     }
