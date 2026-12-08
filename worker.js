@@ -200,6 +200,11 @@ async function handleUpdate(update, env) {
       return;
     }
 
+    if (userText === "/retry_payment") {
+      await handleRetryPayment(chatId, env);
+      return;
+    }
+
     if (userText === "/pay_tweak") {
       await handlePayTweak(chatId, env);
       return;
@@ -499,6 +504,16 @@ async function handleCancel(chatId, env) {
   } else {
     await sendMessage(env.TELEGRAM_TOKEN, chatId, `Nothing to cancel.`);
   }
+}
+
+async function handleRetryPayment(chatId,env){
+ const active=await env.SITES.get(`active_${chatId}`),sites=await env.SITES.get(`sites_${chatId}`,"json")||[],site=sites.find(x=>x.siteId===active&&!x.paid);
+ if(!site){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Select an unpaid preview with /mysites and /switch N first.");return}
+ if(site.paymentStatus!=="failed"){await sendMessage(env.TELEGRAM_TOKEN,chatId,"There is no failed payment to retry for this preview. Check /mysites or contact /support.");return}
+ const payment=await initPaystack(chatId,site.price,env.PAYSTACK_SECRET_KEY,site.siteId,"site",null,null,env);
+ if(!payment?.authorization_url||!payment.reference){await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ A new payment link could not be created. Your preview is unchanged; try again later.");return}
+ site.paymentReference=payment.reference;site.paymentStatus="pending";await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,`A new payment link is ready for *${site.name}*.\n\nPay here:\n${await shortenUrl(payment.authorization_url)}\n\nYour site will only be activated after Paystack confirms payment.`);
 }
 
 async function handlePayTweak(chatId,env){
