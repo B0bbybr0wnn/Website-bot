@@ -884,15 +884,15 @@ async function handleSwitch(chatId,index,env){
  if(!stored){await sendMessage(env.TELEGRAM_TOKEN,chatId,"I couldn't find that website's files. Refresh with /mysites.");return}
  await env.SITES.put(`active_${chatId}`,site.siteId);
  if (site.paid === true) {
-  await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now editing: *${site.name || "Your website"}*\n\nSend your website changes in this chat.
+  await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now selected: *${site.name || "Your website"}*\n\nSend your website changes in this chat.
 
-🖼️ *Website images* — send one of these commands to upload and apply an image:
+🖼️ *Website images* — when you want to add or change an image, send one of these commands:
 /applylogo — Add or change logo
 /applyfavicon — Add favicon
 /applyhero — Add hero image
 /applygallery — Add gallery image
 
-Image uploads here are applied to this website without using an edit credit.`);
+Image uploads are applied to this selected website without using an edit credit.`);
  } else {
   await sendMessage(env.TELEGRAM_TOKEN,chatId,`✅ Now selected: *${site.name || "Your website"}*\n\nSend your website changes in this chat.`);
  }
