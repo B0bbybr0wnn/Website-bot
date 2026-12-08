@@ -834,7 +834,7 @@ async function releaseQueueJob(jobId, env) {
 }
 
 async function processNewSiteJob(job,env){
- const html=await generateWebsite(job.userText,job.tier,env);if(!isCompleteHtml(html))throw Error("AI provider returned incomplete website HTML");
+ const generatedHtml=await generateWebsite(job.userText,job.tier,env);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
  const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
  await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
@@ -849,7 +849,7 @@ async function processNewSiteJob(job,env){
 async function processTweakJob(job,env){
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[],owned=sites.find(x=>x.siteId===job.siteId&&x.paid===true),data=await env.SITES.get(`site_${job.siteId}`,"json");
  if(!owned||!data||String(data.ownerChatId||job.chatId)!==String(job.chatId))throw Error("Site not found or ownership check failed");
- const updated=await generateTweak(data.html,job.userText,env);if(!isCompleteHtml(updated))throw Error("AI provider returned incomplete tweaked HTML");
+ const generatedUpdate=await generateTweak(data.html,job.userText,env);if(!isCompleteHtml(generatedUpdate))throw Error("AI provider returned incomplete tweaked HTML");const updated=applyResponsiveSafetyNet(generatedUpdate);
  const base="https://website-bot.bobbyjohon8585.workers.dev";data.html=updated.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${job.siteId}`);await env.SITES.put(`site_${job.siteId}`,JSON.stringify(data));
  owned.tweaksUsed=(owned.tweaksUsed||0)+1;await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
  const remaining=Math.max(0,(owned.tweaksLimit||0)-owned.tweaksUsed);
@@ -1052,7 +1052,13 @@ DESIGN AND CONTENT:
 - Write clear, natural, useful copy relevant to the customer's business and requested pages.
 - Do not invent awards, testimonials, client logos, statistics, certifications, addresses, product claims, or business facts. Use concise, clearly labelled placeholders only when essential details are missing.
 - Use semantic HTML5, accessible labels, keyboard-friendly controls, visible focus states, sufficient contrast, descriptive page title, meta description, and sensible heading order.
-- Make the website excellent on mobile, tablet, and desktop. Avoid horizontal overflow and oversized empty hero areas.
+- RESPONSIVE DESIGN IS MANDATORY: build mobile-first, then progressively enhance for tablet and desktop. Design for 375px, 390px, 430px, 768px, 1024px, 1366px, and 1440px viewport widths.
+- Include <meta name="viewport" content="width=device-width, initial-scale=1">.
+- Use fluid containers, CSS Grid/Flexbox, clamp() where useful, and sensible breakpoints. Avoid fixed page widths for ordinary content.
+- Prevent horizontal scrolling: constrain media to containers, wrap long text, set min-width:0 on grid/flex children, and make tables, cards, and forms adapt to narrow screens.
+- Mobile: stack columns where needed, provide compact accessible navigation or a working menu toggle, keep text readable, use comfortably tappable controls (about 44px minimum), and avoid clipped content.
+- Tablet and desktop: use available width deliberately, balanced max-width content, multi-column layouts where appropriate, consistent spacing, and navigation suited to larger screens. Do not merely stretch the mobile layout.
+- Check mentally at every listed width for overlap, clipped navigation, overflow, tiny text, and awkward blank gaps.
 - Use tasteful visual assets only when suitable. Prefer reliable remote image URLs or elegant CSS treatments; include descriptive alt text. Do not reference local files that do not exist.
 - Implement navigation, mobile menus, tabs, accordions, filters, and buttons when included in the brief. Every visible control must work or be clearly presented as a non-functional visual element; do not leave dead buttons.
 - Forms must validate inputs and provide honest feedback. Never claim a message was sent or an external action completed unless a real integration exists.
@@ -1064,7 +1070,7 @@ BLOG:
 If the customer's brief requests a blog, news, articles, posts, updates, magazine, journal, or press section, add a visible Blog navigation link with href="BLOG_URL_PLACEHOLDER". Otherwise do not add a Blog link.
 
 OUTPUT CONTRACT:
-Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. No markdown, explanations, plan commentary, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit required pages, sections, or functionality, and do not truncate the document.`;
+Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. Include functional vanilla JavaScript for requested interactions such as menus, navigation, tabs, accordions, filters, and form validation. Do not omit JavaScript merely because CSS is also present. If no interaction is needed, include only a minimal harmless script rather than inventing features. No markdown, explanations, plan commentary, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit required pages, sections, CSS, JavaScript, or functionality, and do not truncate the document.`;
 
   return await callWithFallback(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt, env);
 }
@@ -1080,13 +1086,38 @@ IMPORTANT:
 - Treat the existing HTML as the source of truth. Do not redesign or rewrite unrelated parts.
 - Keep it a complete, valid, self-contained HTML5 document with embedded CSS and vanilla JavaScript.
 - Preserve existing Blog links and their href exactly. If adding a Blog link because the user requested a blog/news/articles feature, use href="BLOG_URL_PLACEHOLDER".
-- Keep accessibility, mobile responsiveness, and existing interactions intact.
+- Keep accessibility, mobile responsiveness, and existing interactions intact. Check phone widths (375–430px), tablet (768–1024px), and desktop (1366–1440px) for overflow, clipped navigation, and broken layouts.
+- Preserve and update embedded vanilla JavaScript whenever the requested change affects an interaction. Do not remove working scripts or turn functional controls into dead visuals.
 - Do not invent business facts or claim backend actions that are not implemented.
 - Return only the complete updated HTML document, starting with <!DOCTYPE html>. No markdown or explanations.
 
 EXISTING WEBSITE HTML:
 ${currentHtml}`;
   return await callWithFallback(url, prompt, env, { compactOnRetry: true });
+}
+
+function applyResponsiveSafetyNet(value) {
+  if (!isCompleteHtml(value)) return value;
+  let html = value;
+  const viewportTag = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  if (!/<meta\s+name=["']viewport["']/i.test(html)) {
+    if (/<head[^>]*>/i.test(html)) html = html.replace(/<head([^>]*)>/i, (match) => match + "\n  " + viewportTag);
+    else html = html.replace(/<html([^>]*)>/i, (match) => match + "\n<head>" + viewportTag + "</head>");
+  }
+  const safetyCss = '<style id="webpanda-responsive-safety">\n' +
+    '*,*::before,*::after{box-sizing:border-box}\n' +
+    'html{width:100%;max-width:100%;overflow-x:clip}\n' +
+    'body{width:100%;max-width:100%;min-width:0;margin-inline:auto}\n' +
+    'img,video,canvas,svg,iframe{max-width:100%}\n' +
+    'img,video,canvas{height:auto}\n' +
+    'pre,code{max-width:100%;overflow-wrap:anywhere;white-space:pre-wrap}\n' +
+    'input,select,textarea,button{max-width:100%;font:inherit}\n' +
+    '@media (max-width:767px){body{min-width:0}img,video,iframe{max-width:100%}}\n' +
+    '</style>';
+  if (!/id=["']webpanda-responsive-safety["']/i.test(html) && /<\/head\s*>/i.test(html)) {
+    html = html.replace(/<\/head\s*>/i, safetyCss + "\n</head>");
+  }
+  return html;
 }
 
 function isCompleteHtml(value) {
