@@ -484,7 +484,7 @@ async function handleSwitch(chatId,index,env){
 async function handleDelete(chatId,index,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Invalid website number. Use /mysites.");return}
  const site=sites[index-1];
- if(!site.paid&&site.paymentStatus==="pending"){await sendMessage(env.TELEGRAM_TOKEN,chatId,"This preview has an active payment link. Wait for the payment link to expire before deleting it, so a payment in progress is not lost.");return}
+ if(!site.paid&&site.paymentStatus==="pending"&&Date.now()-Number(site.createdAt||Date.now())<30*24*60*60*1000){await sendMessage(env.TELEGRAM_TOKEN,chatId,"This preview has an active payment link. It can be deleted after the 30-day payment window, so a payment in progress is not lost.");return}
  sites.splice(index-1,1);await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));await env.SITES.delete(`site_${site.siteId}`);
  try{await env.BLOG_DB.prepare("DELETE FROM posts WHERE site_id=?").bind(site.siteId).run()}catch(e){console.error("Blog cleanup:",e.message)}
  if(await env.SITES.get(`active_${chatId}`)===site.siteId){if(sites.length)await env.SITES.put(`active_${chatId}`,sites[0].siteId);else await env.SITES.delete(`active_${chatId}`)}
@@ -599,7 +599,7 @@ async function initPaystack(chatId,amount,secretKey,siteId,type,domain,targetSit
   const res=await fetch("https://api.paystack.co/transaction/initialize",{method:"POST",headers:{Authorization:`Bearer ${secretKey}`,"Content-Type":"application/json"},body:JSON.stringify({email:`user${chatId}@webpanda.app`,amount:amountKobo,currency:"NGN",metadata}),signal:AbortSignal.timeout(10000)}),out=await res.json();
   if(!res.ok||!out.status||!out.data?.authorization_url||!out.data?.reference){console.error("Paystack init:",res.status,out.message);return null}
   const p={reference:String(out.data.reference),chatId:String(chatId),type:purchaseType,siteId:siteId?String(siteId):null,targetSiteId:targetSiteId?String(targetSiteId):null,domain:domain?String(domain):null,amountKobo,currency:"NGN",createdAt:Date.now()};
-  await env.SITES.put(`pending_payment_${p.reference}`,JSON.stringify(p),{expirationTtl:604800});return out.data;
+  await env.SITES.put(`pending_payment_${p.reference}`,JSON.stringify(p),{expirationTtl:2592000});return out.data;
  }catch(e){console.error("Paystack init error:",e.message);return null}
 }
 
