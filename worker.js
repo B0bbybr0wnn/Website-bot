@@ -70,7 +70,9 @@ export default {
             console.error("Could not send Gemini quota notice:", notifyError.message);
           }
           await releaseQueueJob(jobId, env);
-          message.retry({ delaySeconds: Math.min(86400, Math.max(60, Number(err.retryAfterSeconds || 3600))) });
+          const delaySeconds = Math.min(86400, Math.max(60, Number(err.retryAfterSeconds || 3600)));
+          await env.JOB_QUEUE.send(job, { delaySeconds });
+          message.ack();
           continue;
         }
         const attempts = Number(message.attempts || 1);
