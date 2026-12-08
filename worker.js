@@ -587,6 +587,10 @@ async function handlePaystackWebhook(request,env){
     const ext=String(legacy.domain).endsWith(".com.ng")?".com.ng":String(legacy.domain).slice(String(legacy.domain).lastIndexOf("."));
     const amount=ext===".com.ng"?25000:[".com",".net",".org",".io",".dev"].includes(ext)?20000:0;
     if(amount)pending={reference,chatId:legacyChat,type:"domain",domain:String(legacy.domain),amountKobo:amount*100,legacy:true};
+   }else if(legacyChat&&legacy.type==="tweak"){
+    const legacySites=await env.SITES.get("sites_"+legacyChat,"json")||[],paid=legacySites.filter(x=>x.paid===true);
+    // Older tweak checkouts did not record a site ID. Auto-credit only when the owner has exactly one paid site.
+    if(paid.length===1)pending={reference,chatId:legacyChat,type:"tweak",targetSiteId:paid[0].siteId,amountKobo:300000,legacy:true};
    }
   }
   if(!pending||pending.reference&&pending.reference!==reference)return new Response("Unknown payment reference",{status:400});
@@ -595,9 +599,9 @@ async function handlePaystackWebhook(request,env){
   if(!vr.ok||!payload.status||!v||v.status!=="success"||Number(v.amount)!==Number(pending.amountKobo)||String(v.currency).toUpperCase()!=="NGN"||String(v.reference)!==reference)return new Response("Payment verification failed",{status:400});
   const m=v.metadata||{};
   const typeMatches=pending.legacy
-    ? (pending.type==="site"?!m.purchaseType&&String(m.siteId)===String(pending.siteId):pending.type==="domain"&&m.type==="domain"&&String(m.domain)===String(pending.domain))
+    ? (pending.type==="site"?!m.purchaseType&&String(m.siteId)===String(pending.siteId):pending.type==="domain"?m.type==="domain"&&String(m.domain)===String(pending.domain):pending.type==="tweak"&&m.type==="tweak")
     : String(m.purchaseType)===String(pending.type);
-  if(String(m.chatId)!==String(pending.chatId)||!typeMatches||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
+  if(String(m.chatId)!==String(pending.chatId)||!typeMatches||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(!pending.legacy&&pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
   await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS payment_events(reference TEXT PRIMARY KEY,chat_id TEXT NOT NULL,purchase_type TEXT NOT NULL,amount_kobo INTEGER NOT NULL,currency TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL DEFAULT 0)").run();
   const columns=await env.BLOG_DB.prepare("PRAGMA table_info(payment_events)").all();
   if(!(columns.results||[]).some(col=>col.name==="updated_at"))await env.BLOG_DB.prepare("ALTER TABLE payment_events ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0").run();
