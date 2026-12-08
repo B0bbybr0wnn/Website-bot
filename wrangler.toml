@@ -20,3 +20,6 @@ queue = "website-jobs"
 max_batch_size = 1
 max_batch_timeout = 5
 max_retries = 3
+
+[triggers]
+crons = ["*/5 * * * *"]
