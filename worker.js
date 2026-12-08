@@ -473,7 +473,7 @@ async function handleMySites(chatId, env) {
   let list = "🌐 *Your Websites:*\n\n";
   sites.forEach((s, i) => {
     const isActive = s.siteId === activeId ? " ⬅️" : "";
-    const status = s.paid ? `✅ ${Math.max(0,(s.tweaksLimit||0)-(s.tweaksUsed||0))} edits` : `⏳ Preview · ${s.paymentStatus || "unpaid"}`;
+    const status = s.paid ? `✅ ${Math.max(0,(s.tweaksLimit||0)-(s.tweaksUsed||0))} edits` : `⏳ Preview · ${s.paymentStatus || "unpaid"}${s.paymentStatus === "failed" ? " · /retry_payment" : ""}`;
     list += `*${i + 1}.* ${s.name} — ${status}${isActive}\n${baseUrl}/site/${s.siteId}\n\n`;
   });
   list += "`/switch N` · `/delete N`";
