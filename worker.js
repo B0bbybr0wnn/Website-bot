@@ -1116,7 +1116,7 @@ async function callGemini(url, prompt, options = {}) {
           attempt: attempt + 1, maxAttempts
         }));
         if (response.status === 429 && /free[_ -]?tier[_ -]?requests|requests per day|daily.*quota|quota exceeded/i.test(lastReason)) {
-          const retryMatch = lastReason.match(/retry in\\s+(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?/i);
+          const retryMatch = lastReason.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
           const retryAfterSeconds = retryMatch
             ? Math.ceil((Number(retryMatch[1] || 0) * 3600) + (Number(retryMatch[2] || 0) * 60) + Number(retryMatch[3] || 0))
             : 3600;
