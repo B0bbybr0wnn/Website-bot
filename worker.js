@@ -63,7 +63,7 @@ export default {
             if (!await env.SITES.get(noticeKey)) {
               const waitMinutes = Math.max(1, Math.ceil(Number(err.retryAfterSeconds || 3600) / 60));
               await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
-                `⏳ Gemini's daily free-tier limit has been reached. Your website edit is safely queued and will retry automatically in about ${waitMinutes} minutes. You don't need to send the edit again.`);
+                `⏳ The AI website builder is temporarily unavailable. Your request is safely queued and will retry automatically in about ${waitMinutes} minutes. You don't need to send it again.`);
               await env.SITES.put(noticeKey, "sent", { expirationTtl: 86400 });
             }
           } catch (notifyError) {
@@ -1012,7 +1012,7 @@ async function sendMessage(token, chatId, text) {
 }
 
 async function generateWebsite(userPrompt, tier, env) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${env.GEMINI_API_KEY}`;
   const tierInstructions = {
     "Starter": "Build one excellent, focused, conversion-oriented page. Include a clear hero, value proposition, relevant sections, proof only when supplied, and a strong contact or conversion action.",
     "Business": "Build a substantial business website experience equivalent to 3–5 coherent pages within the single-document constraint. Use clear section navigation and distinct page-like sections for the key business needs, services/products, about, FAQs, and contact.",
@@ -1043,7 +1043,7 @@ Return exactly one complete, self-contained HTML5 document, with embedded <style
 }
 
 async function generateTweak(currentHtml, tweakRequest, env) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${env.GEMINI_API_KEY}`;
   const prompt = `You are editing an existing customer website. Apply the requested change carefully while preserving all unrelated design, content, layout, working features, links, forms, navigation, responsive behavior, and existing integrations.
 
 EDIT REQUEST:
