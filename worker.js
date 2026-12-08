@@ -1136,16 +1136,102 @@ IMPORTANT:
 - Treat the existing HTML as the source of truth. Do not redesign or rewrite unrelated parts.
 - Keep it a complete, valid, self-contained HTML5 document with embedded CSS and vanilla JavaScript.
 - Preserve existing Blog links and their href exactly. If adding a Blog link because the user requested a blog/news/articles feature, use href="BLOG_URL_PLACEHOLDER".
-- Keep accessibility, mobile responsiveness, and existing interactions intact. Check phone widths (375–430px), tablet (768–1024px), and desktop (1366–1440px) for overflow, clipped navigation, and broken layouts.
-- Preserve and update embedded vanilla JavaScript whenever the requested change affects an interaction. Do not remove working scripts or turn functional controls into dead visuals.
+- Preserve accessibility, mobile responsiveness, existing interactions and integrations.
 - Do not invent business facts or claim backend actions that are not implemented.
 - Return only the complete updated HTML document, starting with <!DOCTYPE html>. No markdown or explanations.
 
 EXISTING WEBSITE HTML:
 ${currentHtml}`;
-  return await callWithFallback(url, prompt, env, { compactOnRetry: true });
+  try {
+    return await callGemini(url, prompt, { compactOnRetry: true });
+  } catch (geminiError) {
+    const retryable = geminiError && (geminiError.code === "GEMINI_DAILY_QUOTA" || geminiError.code === "PROVIDER_UNAVAILABLE");
+    if (!retryable || !env.GROQ_API_KEY) throw geminiError;
+    console.warn("Gemini edit unavailable; attempting compact Groq patch fallback.", { reason: geminiError.code, htmlChars: currentHtml.length });
+    const patched = await callGroqEditPatch(currentHtml, tweakRequest, env.GROQ_API_KEY);
+    if (!isCompleteHtml(patched)) throw new Error("Groq edit patch did not produce a complete website document");
+    console.log("Groq targeted edit patch applied successfully.", { originalHtmlChars: currentHtml.length, updatedHtmlChars: patched.length });
+    return patched;
+  }
 }
 
+function buildEditContext(html, request) {
+  const source = String(html || "");
+  const windows = [];
+  const addWindow = (start, end) => {
+    start = Math.max(0, start); end = Math.min(source.length, end);
+    if (end <= start) return;
+    const overlap = windows.find(w => start <= w.end + 250 && end >= w.start - 250);
+    if (overlap) { overlap.start = Math.min(overlap.start, start); overlap.end = Math.max(overlap.end, end); }
+    else windows.push({ start, end });
+  };
+  addWindow(0, Math.min(source.length, 1800));
+  const structural = /<(?:nav|header|main|section|footer|script|style)\b[^>]*>|<a\b[^>]*href=[^>]*>|<button\b[^>]*>/gi;
+  let match, count = 0;
+  while ((match = structural.exec(source)) && count < 90) {
+    if (/nav|header|main|section|footer/i.test(match[0])) addWindow(match.index, match.index + 850);
+    count++;
+  }
+  const stop = new Set(["with","that","this","from","have","must","make","every","page","pages","website","existing","functional","professional","ensure","should","their","about","into","will"]);
+  const words = [...new Set(String(request).toLowerCase().match(/[a-z][a-z0-9_-]{3,}/g) || [])].filter(w => !stop.has(w)).slice(0,24);
+  for (const word of words) {
+    const re = new RegExp(word, "ig");
+    let hits = 0, hit;
+    while ((hit = re.exec(source)) && hits < 3) { addWindow(hit.index - 500, hit.index + 900); hits++; }
+  }
+  windows.sort((x,y) => x.start - y.start);
+  let context = "";
+  for (const w of windows) {
+    const piece = source.slice(w.start, w.end);
+    if (context.length + piece.length <= 14500) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
+  }
+  return context;
+}
+
+async function callGroqEditPatch(currentHtml, tweakRequest, apiKey) {
+  const context = buildEditContext(currentHtml, tweakRequest);
+  const prompt = `You are a precise HTML patch generator. Return ONLY valid JSON in this shape:
+{"operations":[{"find":"an exact existing substring copied from an excerpt","replace":"replacement HTML, CSS, or JavaScript"}]}
+
+Customer edit request:
+${String(tweakRequest).slice(0,5000)}
+
+Website excerpts (the complete original HTML is preserved outside these excerpts):
+${context}
+
+Rules:
+- Make the smallest safe changes that fulfil the request.
+- Each find string must be copied exactly from an excerpt and occur exactly once in the full original HTML.
+- Keep find strings short but unique (about 80-500 characters). Do not include excerpt labels.
+- Return 1 to 8 non-overlapping operations. If no safe targeted edit can be made, return {"operations":[]}.
+- Preserve unrelated markup, IDs, navigation, forms, styles, scripts and integrations.
+- Do not add fake links, fake backend behavior, or placeholder functionality.
+- Return valid JSON only. No markdown or explanation.`;
+  const estimatedInputTokens = Math.ceil(prompt.length / 4);
+  const maxCompletionTokens = Math.min(3000, 7600 - estimatedInputTokens);
+  if (maxCompletionTokens < 700) { const error = new Error("Groq edit patch context is too large for the current 8,000 TPM limit."); error.code = "GROQ_PROMPT_TOO_LARGE"; throw error; }
+  console.log("Groq targeted edit budget:", JSON.stringify({ originalHtmlChars: currentHtml.length, contextChars: context.length, promptChars: prompt.length, estimatedInputTokens, maxCompletionTokens }));
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
+    body: JSON.stringify({ model: "openai/gpt-oss-120b", messages: [{ role: "user", content: prompt }], max_completion_tokens: maxCompletionTokens, temperature: 0.1 }),
+    signal: AbortSignal.timeout(120000)
+  });
+  let data; try { data = await response.json(); } catch (_) { data = {}; }
+  if (!response.ok) throw new Error("Groq patch API error: " + String(data.error && data.error.message || "HTTP " + response.status).slice(0,250));
+  let raw = String(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || "").trim();
+  raw = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  let parsed; try { parsed = JSON.parse(raw); } catch (_) { throw new Error("Groq returned invalid edit patch JSON"); }
+  if (!Array.isArray(parsed.operations) || parsed.operations.length < 1 || parsed.operations.length > 8) throw new Error("Groq could not produce a safe targeted edit patch");
+  let updated = String(currentHtml);
+  for (const op of parsed.operations) {
+    if (!op || typeof op.find !== "string" || !op.find || typeof op.replace !== "string") throw new Error("Groq returned a malformed edit operation");
+    const first = updated.indexOf(op.find);
+    if (first < 0 || updated.indexOf(op.find, first + 1) >= 0) throw new Error("Groq edit patch did not match one unique location; refusing unsafe edit");
+    updated = updated.slice(0, first) + op.replace + updated.slice(first + op.find.length);
+  }
+  if (!isCompleteHtml(updated)) throw new Error("Groq patch damaged the website document; refusing to save");
+  return updated;
+}
 function applyResponsiveSafetyNet(value) {
   if (!isCompleteHtml(value)) return value;
   let html = value;
