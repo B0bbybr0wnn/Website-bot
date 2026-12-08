@@ -1,71 +1,63 @@
-// Cloudflare deployment verification: Phase 1 syntax fix is included in this main-branch build.
+import { constantTimeEqual, getSecurityHeaders, verifyTelegramWebhook, isValidTelegramUpdate } from "./security.mjs";
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-
-    if (url.pathname === "/webhook/paystack" && request.method === "POST") {
+    if (url.pathname === "/webhook/paystack") {
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
       return await handlePaystackWebhook(request, env);
     }
-
-    const blogPostMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)\/([a-z0-9-]+)$/i);
-    if (blogPostMatch && request.method === "GET") return await handleBlogPostPage(blogPostMatch[1],blogPostMatch[2],env);
+    const postMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)\/([a-z0-9-]+)$/i);
+    if (postMatch && request.method === "GET") return await handleBlogPostPage(postMatch[1], postMatch[2], env);
     const blogMatch = url.pathname.match(/^\/blog\/([a-zA-Z0-9]+)$/);
-    if (blogMatch && request.method === "GET") return await handleBlogPage(blogMatch[1],env);
-
+    if (blogMatch && request.method === "GET") return await handleBlogPage(blogMatch[1], env);
     const siteMatch = url.pathname.match(/^\/site\/([a-zA-Z0-9]+)$/);
     if (siteMatch && request.method === "GET") {
-      const siteId = siteMatch[1];
-      const data = await env.SITES.get(`site_${siteId}`, "json");
-      if (!data) return new Response("Site not found", { status: 404 });
-
+      const siteId = siteMatch[1], data = await env.SITES.get(`site_${siteId}`, "json");
+      if (!data || typeof data.html !== "string") return new Response("Site not found", { status: 404, headers: getSecurityHeaders("default") });
       let html = data.html;
       if (!data.paid) {
         const banner = `<div style="position:fixed;top:0;left:0;right:0;background:#ff6b00;color:white;padding:10px;text-align:center;font-family:sans-serif;font-weight:bold;font-size:14px;z-index:99999;box-shadow:0 2px 8px rgba(0,0,0,0.2);">🔒 PREVIEW MODE — Pay to unlock your full website</div><div style="position:fixed;bottom:0;left:0;right:0;background:#ff6b00;color:white;padding:10px;text-align:center;font-family:sans-serif;font-weight:bold;font-size:14px;z-index:99999;box-shadow:0 -2px 8px rgba(0,0,0,0.2);">🔒 PREVIEW MODE — Pay to unlock your full website</div>`;
         html = html.replace(/<body([^>]*)>/i, `<body$1>${banner}`);
       }
-
-      return new Response(html, {
-        headers: { "Content-Type": "text/html; charset=utf-8" }
-      });
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", ...getSecurityHeaders("site"), "Cache-Control": "no-store" } });
     }
-
-    if (request.method !== "POST") {
-      return new Response("Bot is running.", { status: 200 });
-    }
-
+    if (request.method !== "POST") return new Response("Bot is running.", { status: 200, headers: getSecurityHeaders("default") });
+    if (url.pathname !== "/" && url.pathname !== "/webhook/telegram") return new Response("Not found", { status: 404, headers: getSecurityHeaders("default") });
+    const auth = verifyTelegramWebhook(request, env.TELEGRAM_WEBHOOK_SECRET);
+    if (!auth.ok) return new Response("Unauthorized", { status: 401, headers: getSecurityHeaders("default") });
+    if (!auth.configured) console.warn("TELEGRAM_WEBHOOK_SECRET is not configured; Telegram webhook requests are temporarily unauthenticated.");
+    if (!env.TELEGRAM_TOKEN) return new Response("Bot is not configured", { status: 503, headers: getSecurityHeaders("default") });
+    if (Number(request.headers.get("content-length") || 0) > 1048576) return new Response("Payload too large", { status: 413 });
+    const raw = await request.text();
+    if (raw.length > 1048576) return new Response("Payload too large", { status: 413 });
     let update;
-    try {
-      update = await request.json();
-    } catch (e) {
-      return new Response("OK", { status: 200 });
-    }
-
-    if (update.callback_query) {
-      await handleCallbackQuery(update.callback_query, env);
-      return new Response("OK", { status: 200 });
-    }
-
-    await handleUpdate(update, env);
-    return new Response("OK", { status: 200 });
+    try { update = JSON.parse(raw); } catch (_) { return new Response("Invalid JSON", { status: 400 }); }
+    if (!isValidTelegramUpdate(update)) return new Response("Invalid Telegram update", { status: 400 });
+    const updateKey = update.update_id == null ? null : `telegram_update_${update.update_id}`;
+    if (updateKey && await env.SITES.get(updateKey) === "done") return new Response("OK", { status: 200 });
+    if (update.callback_query) await handleCallbackQuery(update.callback_query, env);
+    else await handleUpdate(update, env);
+    if (updateKey) await env.SITES.put(updateKey, "done", { expirationTtl: 86400 });
+    return new Response("OK", { status: 200, headers: getSecurityHeaders("default") });
   },
-
   async queue(batch, env) {
     for (const message of batch.messages) {
+      const job = message.body || {}, jobId = String(job.jobId || "");
+      if (!jobId) { console.error("Discarding queue message without a jobId."); message.ack(); continue; }
       try {
-        const job = message.body;
-        if (job.isTweak) {
-          await processTweakJob(job, env);
-        } else {
-          await processNewSiteJob(job, env);
-        }
-        message.ack();
-      } catch (err) {
-        console.error("Queue job error:", err.message);
-        message.retry();
-      }
+        const claim = await claimQueueJob(jobId, env);
+        if (claim === "processed") { message.ack(); continue; }
+        if (claim === "busy") { message.retry({ delaySeconds: 30 }); continue; }
+        try {
+          if (job.isTweak) await processTweakJob(job, env);
+          else await processNewSiteJob(job, env);
+          await completeQueueJob(jobId, env);
+          message.ack();
+        } catch (err) { await releaseQueueJob(jobId, env); throw err; }
+      } catch (err) { console.error("Queue job error:", err.message); message.retry(); }
     }
   },
-
   async scheduled(event, env, ctx) {
     // No-op: legacy cron trigger, safe to ignore
   }
@@ -100,6 +92,7 @@ async function handleCallbackQuery(query, env) {
     }
   } catch (err) {
     console.error("Callback error:", err.message);
+    throw err;
   }
 }
 
@@ -112,7 +105,7 @@ async function handleUpdate(update, env) {
     const lower = userText.toLowerCase().trim();
 
     if (userText.startsWith("/reply ")) {
-      if (String(chatId) !== "6778703420") {
+      if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
         await sendMessage(env.TELEGRAM_TOKEN, chatId, "Not authorized.");
         return;
       }
@@ -291,6 +284,7 @@ async function handleUpdate(update, env) {
 
   } catch (error) {
     console.error("handleUpdate error:", error.message, error.stack);
+    throw error;
   }
 }
 
@@ -326,13 +320,7 @@ async function handlePickDomain(chatId,domain,env){
 }
 
 async function shortenUrl(longUrl) {
-  try {
-    const res = await fetch(`https://is.gd/create.php?format=simple&url=${encodeURIComponent(longUrl)}`);
-    if (res.ok) {
-      const short = await res.text();
-      if (short.startsWith("http")) return short.trim();
-    }
-  } catch (e) {}
+  // Avoid disclosing payment authorization URLs to third-party URL shorteners.
   return longUrl;
 }
 
@@ -531,6 +519,27 @@ async function handleTweakRequest(chatId,userText,site,env){
  await env.JOB_QUEUE.send({jobId:generateId(),chatId,userText,siteId:owned.siteId,isTweak:true,createdAt:Date.now()});await sendMessage(env.TELEGRAM_TOKEN,chatId,"⏳ Applying changes... up to 3 minutes.")
 }
 
+async function claimQueueJob(jobId, env) {
+  await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS queue_jobs(job_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL)").run();
+  const now = Date.now();
+  const inserted = await env.BLOG_DB.prepare("INSERT OR IGNORE INTO queue_jobs(job_id,status,updated_at) VALUES(?,'processing',?)").bind(jobId, now).run();
+  if (!inserted.meta) throw new Error("Queue idempotency ledger did not return metadata");
+  if (Number(inserted.meta.changes) === 1) return "claimed";
+  const prior = await env.BLOG_DB.prepare("SELECT status,updated_at FROM queue_jobs WHERE job_id=?").bind(jobId).first();
+  if (prior?.status === "processed") return "processed";
+  if (prior?.status === "processing" && now - Number(prior.updated_at || 0) < 180000) return "busy";
+  const reclaimed = await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='processing',updated_at=? WHERE job_id=? AND (status='pending' OR (status='processing' AND updated_at=?))").bind(now, jobId, Number(prior?.updated_at || 0)).run();
+  if (!reclaimed.meta || Number(reclaimed.meta.changes) !== 1) return "busy";
+  return "claimed";
+}
+async function completeQueueJob(jobId, env) {
+  await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='processed',updated_at=? WHERE job_id=? AND status='processing'").bind(Date.now(), jobId).run();
+}
+async function releaseQueueJob(jobId, env) {
+  try { await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='pending',updated_at=0 WHERE job_id=? AND status='processing'").bind(jobId).run(); }
+  catch (err) { console.error("Could not release queue job lease:", err.message); }
+}
+
 async function processNewSiteJob(job,env){
  const html=await generateWebsite(job.userText,job.tier,env.GEMINI_API_KEY);if(!isCompleteHtml(html))throw Error("Gemini returned incomplete website HTML");
  const siteId=generateId(),name=job.userText.substring(0,30),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
@@ -555,6 +564,7 @@ async function processTweakJob(job,env){
 
 async function handlePaystackWebhook(request,env){
  let reference=null;
+ if (!env.PAYSTACK_SECRET_KEY) return new Response("Payment service is not configured", { status: 503 });
  try{
   const raw=await request.text(),sig=request.headers.get("x-paystack-signature")||"",enc=new TextEncoder(),key=await crypto.subtle.importKey("raw",enc.encode(env.PAYSTACK_SECRET_KEY),{name:"HMAC",hash:"SHA-512"},false,["sign"]);
   const digest=await crypto.subtle.sign("HMAC",key,enc.encode(raw)),expected=Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
@@ -626,7 +636,8 @@ async function handlePaystackWebhook(request,env){
    const orderKey=`domain_order_${reference}`,existingOrder=await env.SITES.get(orderKey);
    if(!existingOrder){
     await env.SITES.put(orderKey,JSON.stringify({reference,chatId:String(chat),domain:pending.domain,amountKobo:Number(pending.amountKobo),status:"paid_pending_manual_registration",createdAt:Date.now()}),{expirationTtl:31536000});
-    await sendMessage(env.TELEGRAM_TOKEN,"6778703420",`🔔 *PAID DOMAIN ORDER*\nDomain: *${pending.domain}*\nChat: ${chat}\nReference: ${reference}\nStatus: Awaiting manual registrar confirmation.`);
+    if (env.ADMIN_CHAT_ID) await sendMessage(env.TELEGRAM_TOKEN, env.ADMIN_CHAT_ID, `🔔 *PAID DOMAIN ORDER*\nDomain: *${pending.domain}*\nChat: ${chat}\nReference: ${reference}\nStatus: Awaiting manual registrar confirmation.`);
+    else console.error("Paid domain order received but ADMIN_CHAT_ID is not configured.", reference);
     await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed for *${pending.domain}*. Order recorded and awaiting manual registration. We'll update you after registrar confirmation. Reference: ${reference}`);
    }
   }else if(pending.type==="site"){
@@ -666,10 +677,9 @@ async function initPaystack(chatId,amount,secretKey,siteId,type,domain,targetSit
 }
 
 function generateId() {
-  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-  let id = "";
-  for (let i = 0; i < 10; i++) id += chars[Math.floor(Math.random() * chars.length)];
-  return id;
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function sendMessage(token, chatId, text) {
