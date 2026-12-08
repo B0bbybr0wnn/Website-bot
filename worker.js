@@ -661,7 +661,6 @@ async function processTweakJob(job, env) {
   const site = sites.find(s => s.siteId === job.siteId);
   if (site) { site.tweaksUsed++; await env.SITES.put(`sites_${job.chatId}`, JSON.stringify(sites)); }
 
-  const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
   await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
     `✅ Changes applied!\n${baseUrl}/site/${job.siteId}\n\n${site.tweaksLimit - site.tweaksUsed} edits remaining.`
   );
