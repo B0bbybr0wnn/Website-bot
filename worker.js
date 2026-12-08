@@ -34,6 +34,7 @@ export default {
     let update;
     try { update = JSON.parse(raw); } catch (_) { return new Response("Invalid JSON", { status: 400 }); }
     if (!isValidTelegramUpdate(update)) return new Response("Invalid Telegram update", { status: 400 });
+    console.log("Telegram webhook received update.", { updateId: update.update_id ?? null, hasMessage: Boolean(update.message), hasText: typeof update.message?.text === "string", hasCallback: Boolean(update.callback_query), textLength: typeof update.message?.text === "string" ? update.message.text.length : 0 });
     const updateKey = update.update_id == null ? null : `telegram_update_${update.update_id}`;
     if (updateKey && await env.SITES.get(updateKey) === "done") return new Response("OK", { status: 200 });
     if (update.callback_query) await handleCallbackQuery(update.callback_query, env);
@@ -282,6 +283,7 @@ async function handleUpdate(update, env) {
     const chatId = update.message.chat.id;
     const userText = update.message.text;
     const lower = userText.toLowerCase().trim();
+    console.log("Telegram text update routed.", { updateId: update.update_id ?? null, chatId: String(chatId), command: userText.trim().startsWith("/"), textLength: userText.length });
 
     if (userText.startsWith("/reply ")) {
       if (!env.ADMIN_CHAT_ID || String(chatId) !== String(env.ADMIN_CHAT_ID)) {
@@ -333,6 +335,7 @@ async function handleUpdate(update, env) {
     }
 
     const domainMode = await env.SITES.get(`domainmode_${chatId}`);
+    if (domainMode) console.log("Telegram text has active domain mode.", { chatId: String(chatId), domainMode });
     // While waiting for a domain name, only treat ordinary text as a domain.
     // Slash commands must remain usable so users can cancel or switch tasks.
     if (domainMode === "awaiting_name" && !userText.trim().startsWith("/")) {
@@ -479,6 +482,7 @@ _Reply /cancel to stop._`
     // If a plan is already selected, the next ordinary message is ALWAYS the
     // website brief. Never reinterpret words inside that brief as a plan choice.
     const tierData = await env.SITES.get(`tier_${chatId}`, "json");
+    if (tierData) console.log("Telegram text routed as new website brief.", { chatId: String(chatId), tier: tierData.tier || "unknown" });
     if (tierData) {
       if (!userText.trim()) {
         await sendMessage(env.TELEGRAM_TOKEN, chatId, "Please describe the website you want to build.");
@@ -494,9 +498,11 @@ _Reply /cancel to stop._`
     }
 
     const activeId = await env.SITES.get(`active_${chatId}`);
+    console.log("Telegram text active website lookup.", { chatId: String(chatId), activeSiteSelected: Boolean(activeId) });
     if (activeId) {
       const sites = await env.SITES.get(`sites_${chatId}`, "json") || [];
       const site = sites.find(s => s.siteId === activeId);
+      console.log("Telegram text active website resolved.", { chatId: String(chatId), siteFound: Boolean(site), siteId: site?.siteId || null, paid: site?.paid === true });
       if (site) {
         await handleTweakRequest(chatId, userText, site, env);
         return;
@@ -809,7 +815,11 @@ async function handleTweakRequest(chatId,userText,site,env){
   return;
  }
  if((owned.tweaksUsed||0)>=(owned.tweaksLimit||0)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"🔒 Your free edits have been used. Pay ₦3,000 for 5 more: /pay_tweak");return}
- await env.JOB_QUEUE.send({jobId:generateId(),chatId,userText,siteId:owned.siteId,isTweak:true,createdAt:Date.now()});await sendMessage(env.TELEGRAM_TOKEN,chatId,"⏳ Applying changes... up to 3 minutes.")
+ const jobId=generateId();
+ console.log("Website edit queue send starting.", { chatId: String(chatId), siteId: owned.siteId, jobId, tweaksUsed: owned.tweaksUsed || 0, tweaksLimit: owned.tweaksLimit || 0 });
+ await env.JOB_QUEUE.send({jobId,chatId,userText,siteId:owned.siteId,isTweak:true,createdAt:Date.now()});
+ console.log("Website edit queued successfully.", { chatId: String(chatId), siteId: owned.siteId, jobId });
+ await sendMessage(env.TELEGRAM_TOKEN,chatId,"⏳ Applying changes... up to 3 minutes.")
 }
 
 async function claimQueueJob(jobId, env) {
@@ -1004,11 +1014,24 @@ function generateId() {
 async function sendMessage(token, chatId, text) {
   // Normalize escaped newline sequences so Telegram always receives real line breaks.
   const messageText = String(text).replace(/\\\\n/g, "\\n");
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: messageText, parse_mode: "Markdown", disable_web_page_preview: true })
-  });
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text: messageText, parse_mode: "Markdown", disable_web_page_preview: true }),
+      signal: AbortSignal.timeout(15000)
+    });
+    let result = {};
+    try { result = await response.json(); } catch (_) {}
+    if (!response.ok || result?.ok !== true) {
+      console.error("Telegram sendMessage rejected.", { chatId: String(chatId), httpStatus: response.status, telegramDescription: result?.description || "No Telegram error description", textLength: messageText.length });
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error("Telegram sendMessage request failed.", { chatId: String(chatId), name: error?.name || "Error", message: error?.message || String(error), textLength: messageText.length });
+    return false;
+  }
 }
 
 async function generateWebsite(userPrompt, tier, env) {
