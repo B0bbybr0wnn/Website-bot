@@ -101,7 +101,7 @@ async function handleCallbackQuery(query, env) {
 
 async function handleUpdate(update, env) {
   try {
-    if (!update.message || !update.message.text) return;
+    if (!update.message || typeof update.message.text !== "string" || !update.message.chat || update.message.chat.id == null) return;
 
     const chatId = update.message.chat.id;
     const userText = update.message.text;
