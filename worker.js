@@ -649,26 +649,44 @@ function ensureUploadedAssetsApplied(html, assets, onlyPurpose) {
  if(!valid.length)return html;
  const newest=p=>valid.filter(x=>x.purpose===p).sort((x,y)=>Number(y.uploadedAt||0)-Number(x.uploadedAt||0))[0];
  const esc=v=>String(v).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
- let out=html,logo=newest("logo");
+ let out=html;
+ const logo=newest("logo");
  if(logo){
   const img='<img src="'+esc(logo.url)+'" alt="Logo" class="webpanda-customer-logo" style="display:inline-block;max-width:180px;max-height:64px;width:auto;height:auto;object-fit:contain;vertical-align:middle" loading="eager">';
-  const marked=/<(a|div|span)\b([^>]*(?:class|id)="[^"]*(?:logo|brand)[^"]*"[^>]*)>([\s\S]*?)<\/\1>/i;
-  const replaceMark=(inner)=>{
-   if(/<img\b/i.test(inner))return inner.replace(/<img\b[^>]*>/i,img);
-   if(/<svg\b[\s\S]*?<\/svg>/i.test(inner))return inner.replace(/<svg\b[\s\S]*?<\/svg>/i,img);
-   if(/<(i|span)\b[^>]*(?:icon|logo|brand)[^>]*>[\s\S]*?<\/\1>/i.test(inner))return inner.replace(/<(i|span)\b[^>]*(?:icon|logo|brand)[^>]*>[\s\S]*?<\/\1>/i,img);
-   return img+inner;
-  };
-  if(marked.test(out)){out=out.replace(marked,(whole,tag,attrs,inner)=>"<"+tag+attrs+">"+replaceMark(inner)+"</"+tag+">");}
+  const marked=/<(a|div|span)\b([^>]*(?:class|id)=["'][^"']*(?:logo|brand)[^"']*["'][^>]*)>[\s\S]*?<\/\1>/i;
+  const homeLink=/<a\b([^>]*(?:href=["'][^"']*(?:index|home|#)["']|aria-label=["'][^"']*(?:home|logo|brand)[^"']*)[^>]*)>[\s\S]*?<\/a>/i;
+  if(marked.test(out))out=out.replace(marked,(whole,tag,attrs)=>"<"+tag+attrs+">"+img+"</"+tag+">");
+  else if(homeLink.test(out))out=out.replace(homeLink,(whole,attrs)=>"<a"+attrs+">"+img+"</a>");
   else {
-   const shell=/<(nav|header)\b[^>]*>([\s\S]*?)<\/\1>/i;
-   if(shell.test(out)){out=out.replace(shell,(whole,tag,inner)=>"<"+tag+">"+(/<img\b/i.test(inner)||/<svg\b/i.test(inner)?replaceMark(inner):img+inner)+"</"+tag+">");}
+   const nav=/<(nav|header)\b[^>]*>([\s\S]*?)<\/\1>/i;
+   if(nav.test(out))out=out.replace(nav,(whole,tag,inner)=>"<"+tag+">"+img+inner+"</"+tag+">");
    else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<header style="padding:16px 5%;display:flex;align-items:center">'+img+'</header>');
   }
  }
- const favicon=newest("favicon");if(favicon&&!out.includes(favicon.url)){const tag='<link rel="icon" href="'+esc(favicon.url)+'">';if(/<head\b[^>]*>/i.test(out))out=out.replace(/<head\b[^>]*>/i,m=>m+tag);}
- const hero=newest("hero");if(hero&&!out.includes(hero.url)){const img='<img src="'+esc(hero.url)+'" alt="Featured image" class="webpanda-customer-hero" style="display:block;width:100%;height:auto;max-height:560px;object-fit:cover;border-radius:inherit" loading="eager">';const target=/<(section|div)\b[^>]*(?:class|id)=["'][^"']*(?:hero|banner|cover)[^"']*["'][^>]*>/i;if(target.test(out))out=out.replace(target,m=>m+img);else if(/<main\b[^>]*>/i.test(out))out=out.replace(/<main\b[^>]*>/i,m=>m+img);else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<main>'+img+'</main>');}
- const galleries=valid.filter(x=>x.purpose==="gallery"&&!out.includes(x.url));if(galleries.length){const cards=galleries.map((x,i)=>'<img src="'+esc(x.url)+'" alt="Gallery image '+(i+1)+'" loading="lazy" style="display:block;width:100%;height:240px;object-fit:cover;border-radius:12px">').join("");const section='<section id="customer-gallery" aria-label="Gallery" style="padding:48px 5%"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px">'+cards+'</div></section>';const target=/<(section|div)\b[^>]*(?:id|class)=["'][^"']*(?:gallery|portfolio)[^"']*["'][^>]*>/i;if(target.test(out))out=out.replace(target,m=>m+cards);else if(/<main\b[^>]*>[\s\S]*?<\/main>/i.test(out))out=out.replace(/<\/main>/i,section+'</main>');else if(/<body\b[^>]*>[\s\S]*?<\/body>/i.test(out))out=out.replace(/<\/body>/i,section+'</body>');}
+ const favicon=newest("favicon");
+ if(favicon){
+  const tag='<link rel="icon" type="image/png" href="'+esc(favicon.url)+'">';
+  const iconLink=/<link\b[^>]*rel=["'][^"']*icon[^"']*["'][^>]*>/i;
+  if(iconLink.test(out))out=out.replace(iconLink,tag);
+  else if(/<head\b[^>]*>/i.test(out))out=out.replace(/<head\b[^>]*>/i,m=>m+tag);
+ }
+ const hero=newest("hero");
+ if(hero&&!out.includes(hero.url)){
+  const img='<img src="'+esc(hero.url)+'" alt="Featured image" class="webpanda-customer-hero" style="display:block;width:100%;height:auto;max-height:560px;object-fit:cover;border-radius:inherit" loading="eager">';
+  const target=/<(section|div)\b[^>]*(?:class|id)=["'][^"']*(?:hero|banner|cover)[^"']*["'][^>]*>/i;
+  if(target.test(out))out=out.replace(target,m=>m+img);
+  else if(/<main\b[^>]*>/i.test(out))out=out.replace(/<main\b[^>]*>/i,m=>m+img);
+  else if(/<body\b[^>]*>/i.test(out))out=out.replace(/<body\b[^>]*>/i,m=>m+'<main>'+img+'</main>');
+ }
+ const galleries=valid.filter(x=>x.purpose==="gallery"&&!out.includes(x.url));
+ if(galleries.length){
+  const cards=galleries.map((x,i)=>'<img src="'+esc(x.url)+'" alt="Gallery image '+(i+1)+'" loading="lazy" style="display:block;width:100%;height:240px;object-fit:cover;border-radius:12px">').join("");
+  const section='<section id="customer-gallery" aria-label="Gallery" style="padding:48px 5%"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px">'+cards+'</div></section>';
+  const target=/<(section|div)\b[^>]*(?:id|class)=["'][^"']*(?:gallery|portfolio)[^"']*["'][^>]*>/i;
+  if(target.test(out))out=out.replace(target,m=>m+cards);
+  else if(/<main\b[^>]*>[\s\S]*?<\/main>/i.test(out))out=out.replace(/<\/main>/i,section+"</main>");
+  else if(/<body\b[^>]*>[\s\S]*?<\/body>/i.test(out))out=out.replace(/<\/body>/i,section+"</body>");
+ }
  return out;
 }
 function formatUploadedAssetBrief(assets) {
