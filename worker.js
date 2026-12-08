@@ -65,14 +65,17 @@ export default {
 
 async function handleCallbackQuery(query, env) {
   try {
-    const chatId = query.message.chat.id;
-    const data = query.data;
+    if (!query || !query.id) return;
+    const data = typeof query.data === "string" ? query.data : "";
 
     await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/answerCallbackQuery`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ callback_query_id: query.id })
     });
+
+    const chatId = query.message?.chat?.id;
+    if (chatId == null || !data) return;
 
     if (data === "try_another") {
       await env.SITES.put(`domainmode_${chatId}`, "awaiting_name");
