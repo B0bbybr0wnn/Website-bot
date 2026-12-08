@@ -103,3 +103,20 @@ test("public site responses include the isolation policy", async () => {
   assert.match(response.headers.get("content-security-policy"), /^sandbox allow-scripts/);
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
 });
+
+test("admin command authorization uses the configured chat ID", async () => {
+  const env = makeEnv();
+  const sent = [];
+  globalThis.fetch = async (url, options) => { sent.push(JSON.parse(options.body)); return new Response("{}", { status: 200 }); };
+  const denied = await worker.fetch(telegramRequest({ update_id: 31, message: { chat: { id: 123 }, text: "/reply 42 hello" } }), env, {});
+  assert.equal(denied.status, 200);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chat_id, 123);
+  assert.equal(sent[0].text, "Not authorized.");
+  sent.length = 0;
+  const allowed = await worker.fetch(telegramRequest({ update_id: 32, message: { chat: { id: 777 }, text: "/reply 42 hello there" } }), env, {});
+  assert.equal(allowed.status, 200);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].chat_id, "42");
+  assert.equal(sent[0].text, "hello there");
+});
