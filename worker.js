@@ -231,7 +231,8 @@ async function handleUpdate(update, env) {
 
     if (userText.startsWith("/deletepost ")) {
       const num = userText.substring(12).trim();
-      await handleDeletePost(chatId, parseInt(num), env);
+      if (!/^\d+$/.test(num)) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "Use /deletepost ID from /listposts."); return; }
+      await handleDeletePost(chatId, Number(num), env);
       return;
     }
 
@@ -427,7 +428,8 @@ async function handleBlogPage(siteId, env) {
       ? `<p style="text-align:center;color:#888;padding:60px 20px;">No posts yet.</p>`
       : posts.map(p => {
           const date = new Date(p.created_at).toLocaleDateString();
-          return `<article style="margin-bottom:48px;padding-bottom:32px;border-bottom:1px solid #eee;"><h2 style="font-size:28px;margin:0 0 8px;color:#111;">${escapeHtml(p.title)}</h2><p style="color:#888;font-size:13px;margin:0 0 16px;">${date}</p><div style="color:#333;line-height:1.7;">${escapeHtml(p.body).replace(/\n/g, "<br>")}</div></article>`;
+          const excerpt = String(p.body || "").slice(0, 220);
+          return `<article style="margin-bottom:36px;padding:0 0 30px;border-bottom:1px solid #eee;"><h2 style="font-size:28px;margin:0 0 8px;color:#111;"><a style="color:inherit;text-decoration:none;" href="/blog/${siteId}/${encodeURIComponent(p.slug)}">${escapeHtml(p.title)}</a></h2><p style="color:#888;font-size:13px;margin:0 0 16px;">${date}</p><p style="color:#444;line-height:1.7;">${escapeHtml(excerpt)}${String(p.body||"").length>220?"…":""}</p><a style="color:#d95d00;font-weight:600;" href="/blog/${siteId}/${encodeURIComponent(p.slug)}">Read article →</a></article>`;
         }).join("");
 
     const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Blog</title>
@@ -534,22 +536,37 @@ async function handlePaystackWebhook(request,env){
   const m=v.metadata||{};if(String(m.chatId)!==String(pending.chatId)||String(m.purchaseType)!==String(pending.type)||(pending.siteId&&String(m.siteId)!==String(pending.siteId))||(pending.targetSiteId&&String(m.targetSiteId)!==String(pending.targetSiteId))||(pending.domain&&String(m.domain)!==String(pending.domain)))return new Response("Payment metadata mismatch",{status:400});
   await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS payment_events(reference TEXT PRIMARY KEY,chat_id TEXT NOT NULL,purchase_type TEXT NOT NULL,amount_kobo INTEGER NOT NULL,currency TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL)").run();
   const claim=await env.BLOG_DB.prepare("INSERT OR IGNORE INTO payment_events(reference,chat_id,purchase_type,amount_kobo,currency,status,created_at) VALUES(?,?,?,?,?,'processing',?)").bind(reference,String(pending.chatId),pending.type,Number(pending.amountKobo),"NGN",Date.now()).run();
-  if(!claim.meta||Number(claim.meta.changes)!==1)return new Response("Already processed",{status:200});claimed=true;const chat=pending.chatId;
+  if(!claim.meta)throw Error("Payment idempotency ledger did not return metadata");
+  if(Number(claim.meta.changes)!==1){
+   const prior=await env.BLOG_DB.prepare("SELECT status FROM payment_events WHERE reference=?").bind(reference).first();
+   if(prior?.status==="processed")return new Response("Already processed",{status:200});
+   if(prior?.status!=="processing")return new Response("Payment is awaiting reconciliation",{status:503});
+  }
+  claimed=true;const chat=pending.chatId;
   if(pending.type==="tweak"){
    const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.targetSiteId&&x.paid===true);if(!site)throw Error("Tweak target ownership check failed");
-   site.tweaksLimit=Math.max(0,Number(site.tweaksLimit)||0)+5;await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed. 5 additional edits unlocked for *${site.name}*.`);
+   site.processedPaymentRefs=site.processedPaymentRefs||[];
+   if(!site.processedPaymentRefs.includes(reference)){site.tweaksLimit=Math.max(0,Number(site.tweaksLimit)||0)+5;site.processedPaymentRefs.push(reference);await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));}
+   await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed. 5 additional edits unlocked for *${site.name}*.`);
   }else if(pending.type==="domain"){
-   await env.SITES.put(`domain_order_${reference}`,JSON.stringify({reference,chatId:String(chat),domain:pending.domain,amountKobo:Number(pending.amountKobo),status:"paid_pending_manual_registration",createdAt:Date.now()}),{expirationTtl:31536000});
-   await sendMessage(env.TELEGRAM_TOKEN,"6778703420",`🔔 *PAID DOMAIN ORDER*\nDomain: *${pending.domain}*\nChat: ${chat}\nReference: ${reference}\nStatus: Awaiting manual registrar confirmation.`);
-   await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed for *${pending.domain}*. Order recorded and awaiting manual registration. We'll update you after registrar confirmation. Reference: ${reference}`);
+   const orderKey=`domain_order_${reference}`,existingOrder=await env.SITES.get(orderKey);
+   if(!existingOrder){
+    await env.SITES.put(orderKey,JSON.stringify({reference,chatId:String(chat),domain:pending.domain,amountKobo:Number(pending.amountKobo),status:"paid_pending_manual_registration",createdAt:Date.now()}),{expirationTtl:31536000});
+    await sendMessage(env.TELEGRAM_TOKEN,"6778703420",`🔔 *PAID DOMAIN ORDER*\nDomain: *${pending.domain}*\nChat: ${chat}\nReference: ${reference}\nStatus: Awaiting manual registrar confirmation.`);
+    await sendMessage(env.TELEGRAM_TOKEN,chat,`🎉 Payment confirmed for *${pending.domain}*. Order recorded and awaiting manual registration. We'll update you after registrar confirmation. Reference: ${reference}`);
+   }
   }else if(pending.type==="site"){
    const sites=await env.SITES.get(`sites_${chat}`,"json")||[],site=sites.find(x=>x.siteId===pending.siteId),sd=await env.SITES.get(`site_${pending.siteId}`,"json");
    if(!site||!sd||String(sd.ownerChatId)!==String(chat))throw Error("Site ownership verification failed");
-   sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));await env.SITES.put(`active_${chat}`,pending.siteId);
+   site.processedPaymentRefs=site.processedPaymentRefs||[];
+   if(!site.processedPaymentRefs.includes(reference)){
+    sd.paid=true;await env.SITES.put(`site_${pending.siteId}`,JSON.stringify(sd));site.paid=true;site.paymentStatus="paid";site.tweaksUsed=0;site.tweaksLimit=3;site.processedPaymentRefs.push(reference);await env.SITES.put(`sites_${chat}`,JSON.stringify(sites));
+   }
+   await env.SITES.put(`active_${chat}`,pending.siteId);
    const base="https://website-bot.bobbyjohon8585.workers.dev";let msg=`🎉 *Payment confirmed — your site is live!*\n\n🔗 ${base}/site/${pending.siteId}\n`;if(sd.html.includes("/blog/"))msg+=`📝 Blog: ${base}/blog/${pending.siteId}\n`;msg+="\n✏️ You have 3 free edits. Describe a change whenever you're ready.";await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
   }else throw Error("Unsupported payment type");
   await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed' WHERE reference=?").bind(reference).run();await env.SITES.delete(`pending_payment_${reference}`);return new Response("OK",{status:200});
- }catch(e){console.error("Webhook processing error:",e.message);if(claimed&&reference){try{await env.BLOG_DB.prepare("DELETE FROM payment_events WHERE reference=? AND status='processing'").bind(reference).run()}catch(x){console.error("Payment claim rollback failed:",x.message)}}return new Response("Webhook processing failed",{status:500})}
+ }catch(e){console.error("Webhook processing error:",e.message);return new Response("Webhook processing failed",{status:500})}
 }
 function constantTimeEqual(a,b){if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
 
