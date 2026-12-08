@@ -163,8 +163,9 @@ async function handleUpdate(update, env) {
     }
 
     if (userText === "/newsite") {
+      await env.SITES.delete(`tier_${chatId}`);
       await sendMessage(env.TELEGRAM_TOKEN, chatId,
-        `➕ *New Website*\n\n🟢 *Starter* — ₦50,000\n🔵 *Business* — ₦85,000\n🟣 *Complex* — ₦180,000\n\nReply with *starter*, *business*, or *complex*.`
+        `➕ *New Website*\n\n🟢 *Starter* — ₦50,000\n🔵 *Business* — ₦85,000\n🟣 *Complex* — ₦180,000\n\nReply with exactly one plan name: *starter*, *business*, or *complex*.\n\nAfter selecting, send your website brief in your next message.\n/cancel — Cancel this setup.`
       );
       return;
     }
@@ -196,7 +197,8 @@ async function handleUpdate(update, env) {
 
     if (userText === "/cancel") {
       await env.SITES.delete(`domainmode_${chatId}`);
-      await handleCancel(chatId, env);
+      await env.SITES.delete(`tier_${chatId}`);
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, `✅ Setup cancelled. Send /newsite whenever you're ready to start again.`);
       return;
     }
 
@@ -238,28 +240,36 @@ async function handleUpdate(update, env) {
       return;
     }
 
-    let tier = null;
-    let price = 0;
-    if (lower === "starter" || lower.includes("starter")) { tier = "Starter"; price = 50000; }
-    else if (lower === "business" || lower.includes("business")) { tier = "Business"; price = 85000; }
-    else if (lower === "complex" || lower.includes("complex")) { tier = "Complex"; price = 180000; }
-
-    if (tier) {
-      await env.SITES.put(`tier_${chatId}`, JSON.stringify({ tier, price }));
-      await sendMessage(env.TELEGRAM_TOKEN, chatId,
-        `✅ *${tier} plan* selected — ₦${price.toLocaleString()}\n\nNow describe your website.\n\n_Changed your mind? Reply /cancel_`
-      );
-      return;
-    }
-
+    // If a plan is already selected, the next ordinary message is ALWAYS the
+    // website brief. Never reinterpret words inside that brief as a plan choice.
     const tierData = await env.SITES.get(`tier_${chatId}`, "json");
     if (tierData) {
+      if (!userText.trim()) {
+        await sendMessage(env.TELEGRAM_TOKEN, chatId, "Please describe the website you want to build.");
+        return;
+      }
       const jobId = generateId();
       await env.JOB_QUEUE.send({
         jobId, chatId, userText, tier: tierData.tier, price: tierData.price, createdAt: Date.now()
       });
-      await sendMessage(env.TELEGRAM_TOKEN, chatId, "⏳ Generating your website... this takes up to 3 minutes.");
       await env.SITES.delete(`tier_${chatId}`);
+      await sendMessage(env.TELEGRAM_TOKEN, chatId, "⏳ Your brief is received. I'm building your website now. This can take up to 3 minutes.");
+      return;
+    }
+
+    // Plan selection is deliberately exact: phrases such as "I need a
+    // business website" are treated as a brief unless setup is awaiting a plan.
+    let tier = null;
+    let price = 0;
+    if (lower === "starter") { tier = "Starter"; price = 50000; }
+    else if (lower === "business") { tier = "Business"; price = 85000; }
+    else if (lower === "complex") { tier = "Complex"; price = 180000; }
+
+    if (tier) {
+      await env.SITES.put(`tier_${chatId}`, JSON.stringify({ tier, price }));
+      await sendMessage(env.TELEGRAM_TOKEN, chatId,
+        `✅ *${tier} plan selected* — ₦${price.toLocaleString()}\n\nNow send one message describing your website: its name, purpose, audience, sections/pages, preferred style, colours, and any features you need.\n\n_Reply /cancel to stop._`
+      );
       return;
     }
 
@@ -611,7 +621,7 @@ async function handleTweakRequest(chatId, userText, site, env) {
 
 async function processNewSiteJob(job, env) {
   const websiteCode = await generateWebsite(job.userText, job.tier, env.GEMINI_API_KEY);
-  if (websiteCode.startsWith("⏳")) throw new Error("busy");
+  if (!isCompleteHtml(websiteCode)) throw new Error("Gemini returned incomplete website HTML");
 
   const siteId = generateId();
   const siteName = job.userText.substring(0, 30);
@@ -641,9 +651,10 @@ async function processTweakJob(job, env) {
   if (!siteData) throw new Error("not found");
 
   const updatedHtml = await generateTweak(siteData.html, job.userText, env.GEMINI_API_KEY);
-  if (!updatedHtml || updatedHtml.startsWith("⏳")) throw new Error("busy");
+  if (!isCompleteHtml(updatedHtml)) throw new Error("Gemini returned incomplete tweaked HTML");
 
-  siteData.html = updatedHtml;
+  const baseUrl = "https://website-bot.bobbyjohon8585.workers.dev";
+  siteData.html = updatedHtml.replace(/BLOG_URL_PLACEHOLDER/g, `${baseUrl}/blog/${job.siteId}`);
   await env.SITES.put(`site_${job.siteId}`, JSON.stringify(siteData));
 
   const sites = await env.SITES.get(`sites_${job.chatId}`, "json") || [];
@@ -762,33 +773,62 @@ async function sendMessage(token, chatId, text) {
 async function generateWebsite(userPrompt, tier, apiKey) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
   const tierInstructions = {
-    "Starter": "Create a single-page landing site with hero, features, and contact section.",
-    "Business": "Create a 3-5 page site with navigation, contact form, and basic SEO meta tags.",
-    "Complex": "Create a multi-page site with advanced features like booking forms, product listings, or e-commerce elements."
+    "Starter": "Build one excellent, focused, conversion-oriented page. Include a clear hero, value proposition, relevant sections, proof only when supplied, and a strong contact or conversion action.",
+    "Business": "Build a substantial business website experience equivalent to 3–5 coherent pages within the single-document constraint. Use clear section navigation and distinct page-like sections for the key business needs, services/products, about, FAQs, and contact.",
+    "Complex": "Build a rich, advanced website experience with multiple page-like sections, thoughtful information architecture, and relevant interactive features such as filtering, booking enquiry, product catalogue, or dashboard-like components when appropriate to the brief."
   };
-  const systemPrompt = `You are a professional website generator. Generate a ${tier} tier website: ${tierInstructions[tier]}
+  const systemPrompt = `You are a senior product designer, UX strategist, and front-end engineer. Create a polished, production-quality ${tier} website for the customer's exact brief.
 
-SMART BLOG DETECTION:
-If the user's request mentions: blog, news, articles, posts, updates, magazine, journal, press
-→ Include a navigation link with text "Blog" and href="BLOG_URL_PLACEHOLDER".
+TIER SCOPE: ${tierInstructions[tier] || tierInstructions.Starter}
 
-Otherwise, do NOT include a blog link.
+DESIGN AND CONTENT:
+- First infer the business, audience, primary user goal, and suitable visual direction from the brief. Make design choices that feel specific to that business, not a generic template.
+- Use a deliberate design system: cohesive palette, typography, spacing, grid, hierarchy, responsive components, and consistent interaction states.
+- Write clear, natural, useful copy. Do not invent awards, customer testimonials, client logos, statistics, certifications, addresses, or business claims. Use clearly labelled placeholders only when essential information is missing.
+- Use semantic HTML5, accessible labels, keyboard-friendly controls, visible focus states, sufficient contrast, descriptive page title, meta description, and sensible heading order.
+- Make it excellent on mobile, tablet, and desktop. Avoid horizontal overflow and oversized empty hero areas.
+- Use tasteful visual assets only when suitable. Prefer reliable remote image URLs or elegant CSS treatments; include descriptive alt text. Do not reference local files that do not exist.
+- Implement functional navigation, mobile menu, tabs, accordions, filters, and buttons when included. Forms must validate inputs and provide honest success/demo feedback; never imply a message was actually sent or a payment processed unless a real backend exists.
+- Use vanilla JavaScript only. No external frameworks, build tools, or dependencies. Keep CSS and JS embedded in the document.
+- Keep interactions resilient: guard missing elements, support reduced motion, and avoid console errors.
 
-Return ONLY the complete HTML file with inline CSS and JavaScript. No markdown, no code fences. Start with <!DOCTYPE html>.
-Make it modern, responsive, and beautiful.`;
+BLOG:
+If the user's brief requests a blog, news, articles, posts, updates, magazine, journal, or press section, add a visible Blog navigation link with href="BLOG_URL_PLACEHOLDER". Otherwise do not add a Blog link.
 
-  return await callGemini(url, systemPrompt + "\n\nUser request: " + userPrompt);
+OUTPUT CONTRACT:
+Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. No markdown, explanations, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit sections or truncate the document.`;
+
+  return await callGemini(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt);
 }
 
 async function generateTweak(currentHtml, tweakRequest, apiKey) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
-  const prompt = `Existing HTML. Apply: ${tweakRequest}
+  const prompt = `You are editing an existing customer website. Apply the requested change carefully while preserving all unrelated design, content, layout, working features, links, forms, navigation, responsive behavior, and existing integrations.
 
-If user asks for blog/news/articles, include <a href="BLOG_URL_PLACEHOLDER">Blog</a> in nav.
-Return ONLY the updated HTML.
+EDIT REQUEST:
+${tweakRequest}
 
+IMPORTANT:
+- Treat the existing HTML as the source of truth. Do not redesign or rewrite unrelated parts.
+- Keep it a complete, valid, self-contained HTML5 document with embedded CSS and vanilla JavaScript.
+- Preserve existing Blog links and their href exactly. If adding a Blog link because the user requested a blog/news/articles feature, use href="BLOG_URL_PLACEHOLDER".
+- Keep accessibility, mobile responsiveness, and existing interactions intact.
+- Do not invent business facts or claim backend actions that are not implemented.
+- Return only the complete updated HTML document, starting with <!DOCTYPE html>. No markdown or explanations.
+
+EXISTING WEBSITE HTML:
 ${currentHtml}`;
   return await callGemini(url, prompt);
+}
+
+function isCompleteHtml(value) {
+  if (typeof value !== "string" || value.startsWith("⏳")) return false;
+  const html = value.trim();
+  return /^<!doctype\s+html/i.test(html) &&
+    /<html[\s>]/i.test(html) &&
+    /<body[\s>]/i.test(html) &&
+    /<\/body\s*>/i.test(html) &&
+    /<\/html\s*>/i.test(html);
 }
 
 async function callGemini(url, prompt) {
@@ -799,6 +839,10 @@ async function callGemini(url, prompt) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 16000
+          },
           safetySettings: [
             { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
             { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
@@ -808,19 +852,27 @@ async function callGemini(url, prompt) {
         })
       });
       const data = await response.json();
-      if (data.candidates && data.candidates[0] && data.candidates[0].content) {
-        let code = data.candidates[0].content.parts[0].text;
-        code = code.replace(/```html\n?/g, "").replace(/```\n?/g, "").trim();
-        return code;
-      }
-      if (data.error && (data.error.code === 503 || data.error.code === 500)) {
-        await new Promise(r => setTimeout(r, 2000));
-        continue;
+      if (response.ok && data.candidates && data.candidates[0] && data.candidates[0].content) {
+        const parts = data.candidates[0].content.parts || [];
+        let code = parts.map(part => part.text || "").join("").trim();
+        code = code.replace(/^```(?:html)?\s*/i, "").replace(/\s*```$/i, "").trim();
+        if (isCompleteHtml(code)) return code;
+        if (attempt === 0 && data.candidates[0].finishReason === "MAX_TOKENS") {
+          await new Promise(r => setTimeout(r, 1200));
+          continue;
+        }
+        console.error("Gemini returned incomplete HTML:", data.candidates[0].finishReason || "unknown");
+      } else {
+        console.error("Gemini API error:", response.status, data.error && data.error.message);
+        if ([429, 500, 503].includes(response.status) && attempt === 0) {
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
       }
       break;
     } catch (err) {
-      await new Promise(r => setTimeout(r, 2000));
-      continue;
+      console.error("Gemini request failed:", err.message);
+      if (attempt === 0) await new Promise(r => setTimeout(r, 2000));
     }
   }
   return "⏳ *WebPanda is busy right now.* Please try again in a minute.";
