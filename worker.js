@@ -418,7 +418,7 @@ async function handleBlogPostPage(siteId,slug,env){
  try{const p=await env.BLOG_DB.prepare("SELECT title,slug,body,created_at FROM posts WHERE site_id=? AND slug=? LIMIT 1").bind(siteId,slug).first();if(!p)return new Response("Post not found",{status:404});
  const date=new Date(p.created_at).toLocaleDateString(),body=escapeHtml(p.body).replace(/\r?\n/g,"<br>");
  const html=`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="${escapeHtml(String(p.body).slice(0,155))}"><title>${escapeHtml(p.title)} | Blog</title><style>*{box-sizing:border-box}body{font-family:Inter,system-ui,sans-serif;max-width:760px;margin:auto;padding:clamp(24px,6vw,64px) 20px;background:#fafafa;color:#202124;line-height:1.75}.back{display:inline-block;margin-bottom:32px;color:#d95d00;text-decoration:none;font-weight:600}article{background:#fff;padding:clamp(24px,5vw,48px);border:1px solid #eee;border-radius:18px}h1{font-size:clamp(30px,6vw,46px);line-height:1.12;letter-spacing:-.04em;margin:0 0 14px}time{color:#777;font-size:14px}.content{margin-top:30px;overflow-wrap:anywhere}</style></head><body><a class="back" href="/blog/${siteId}">← All posts</a><article><h1>${escapeHtml(p.title)}</h1><time>${date}</time><div class="content">${body}</div></article></body></html>`;
- return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8"}})}catch(e){console.error("Blog post page:",e.message);return new Response("Blog error",{status:500})}
+ return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8",...getSecurityHeaders("blog")}})}catch(e){console.error("Blog post page:",e.message);return new Response("Blog error",{status:500,headers:getSecurityHeaders("default")})}
 }
 async function handleBlogPage(siteId, env) {
   try {
@@ -440,7 +440,7 @@ async function handleBlogPage(siteId, env) {
 h1 { font-size: 36px; margin-bottom: 40px; border-bottom: 3px solid #ff6b00; padding-bottom: 12px; display: inline-block; }</style></head>
 <body><h1>Blog</h1>${postsHtml}</body></html>`;
 
-    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", ...getSecurityHeaders("blog") } });
   } catch (err) {
     return new Response("Blog error", { status: 500 });
   }
@@ -662,7 +662,7 @@ async function handlePaystackWebhook(request,env){
   return new Response("OK",{status:200});
  }catch(e){console.error("Webhook processing error:",e.message);return new Response("Webhook processing failed",{status:500})}
 }
-function constantTimeEqual(a,b){if(typeof a!=="string"||typeof b!=="string"||a.length!==b.length)return false;let d=0;for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0}
+
 
 async function initPaystack(chatId,amount,secretKey,siteId,type,domain,targetSiteId,env){
  try{
