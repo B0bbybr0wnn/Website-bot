@@ -612,20 +612,25 @@ function escapeHtml(str) {
 
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get("sites_" + chatId, "json") || [];
-  if (!sites.length) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite."); return; }
+  if (!sites.length) {
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite.");
+    return;
+  }
   const activeId = await env.SITES.get("active_" + chatId);
   const base = "https://website-bot.bobbyjohon8585.workers.dev";
-  let list = "🌐 *MY WEBSITES*\n\n";
-  const buttons = [];
-  sites.forEach((site,i) => {
-    const status = site.paid ? "🟢 LIVE" : site.paymentStatus==="failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus==="pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
-    list += "*" + (i+1) + ". " + (site.name || "Untitled website") + "*\n   " + status + (site.siteId===activeId ? "  ← CURRENT" : "") + "\n   " + base + "/site/" + site.siteId + "\n\n";
-    buttons.push([
-      { text: "✏️ Edit", callback_data: "site_switch:" + site.siteId },
-      { text: "🗑 Delete", callback_data: "site_delete:" + site.siteId }
-    ]);
-  });
-  await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, list, buttons);
+  await sendMessage(env.TELEGRAM_TOKEN, chatId, "🌐 *MY WEBSITES*");
+  for (let i = 0; i < sites.length; i++) {
+    const site = sites[i];
+    const status = site.paid ? "🟢 LIVE" : site.paymentStatus === "failed" ? "🔴 PAYMENT FAILED" : site.paymentStatus === "pending" ? "🟡 AWAITING PAYMENT" : "⚪ PREVIEW";
+    const current = site.siteId === activeId ? "  ← CURRENT" : "";
+    const card = "*" + (i + 1) + ". " + (site.name || "Untitled website") + "*\n   " + status + current + "\n   " + base + "/site/" + site.siteId;
+    const buttons = [[
+      { text: "/switch " + (i + 1) + " — Edit this website", callback_data: "site_switch:" + site.siteId },
+      { text: "/delete " + (i + 1) + " — Delete this website", callback_data: "site_delete:" + site.siteId }
+    ]];
+    await sendMessageWithButtons(env.TELEGRAM_TOKEN, chatId, card, buttons);
+  }
+  await sendMessage(env.TELEGRAM_TOKEN, chatId, "Tap the Edit or Delete action attached to the website you want. Deletion asks you to confirm first.");
 }
 async function handleSwitch(chatId,index,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];
