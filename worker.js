@@ -613,7 +613,7 @@ function escapeHtml(str) {
 async function handleMySites(chatId, env) {
   const sites = await env.SITES.get("sites_" + chatId, "json") || [];
   if (!sites.length) {
-    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\\n\\n➕ Build one with /newsite.");
+    await sendMessage(env.TELEGRAM_TOKEN, chatId, "You don't have any websites saved right now.\n\n➕ Build one with /newsite.");
     return;
   }
 
@@ -633,7 +633,7 @@ async function handleMySites(chatId, env) {
       ""
     );
   }
-  await sendMessage(env.TELEGRAM_TOKEN, chatId, lines.join("\\n").trim());
+  await sendMessage(env.TELEGRAM_TOKEN, chatId, lines.join("\n").trim());
 }
 
 async function handleSwitch(chatId,index,env){
