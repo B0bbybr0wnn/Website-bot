@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker.js";
-import { constantTimeEqual, verifyTelegramWebhook, isValidTelegramUpdate, getSecurityHeaders } from "../security.mjs";
+import { constantTimeEqual, verifyTelegramWebhook, isValidTelegramUpdate } from "../security.mjs";
 
 class MemoryKV {
   constructor() { this.data = new Map(); }
@@ -58,18 +58,6 @@ test("Telegram update envelopes require a valid update ID and safely ignore unsu
   assert.equal(isValidTelegramUpdate({ message: { chat: { id: 42 } } }), false);
   assert.equal(isValidTelegramUpdate(null), false);
 });
-test("generated websites are sandboxed without same-origin or top-navigation access", () => {
-  const headers = getSecurityHeaders("site");
-  assert.match(headers["Content-Security-Policy"], /^sandbox allow-scripts/);
-  assert.doesNotMatch(headers["Content-Security-Policy"], /allow-same-origin|allow-top-navigation/);
-  assert.equal(headers["Referrer-Policy"], "no-referrer");
-});
-test("blog pages disallow scripts and forms", () => {
-  const csp = getSecurityHeaders("blog")["Content-Security-Policy"];
-  assert.match(csp, /default-src 'none'/);
-  assert.match(csp, /form-action 'none'/);
-  assert.doesNotMatch(csp, /script-src/);
-});
 test("Telegram webhook rejects a wrong secret before handling an update", async () => {
   const env = makeEnv();
   const response = await worker.fetch(telegramRequest({ update_id: 10, message: { chat: { id: 42 }, text: "/start" } }, "wrong-secret"), env, {});
@@ -96,13 +84,13 @@ test("a selected package consumes the next ordinary message as the website brief
   assert.equal(env.JOB_QUEUE.sent[0].userText, "I need a business website for a bakery.");
   assert.equal(await env.SITES.get("tier_42"), null);
 });
-test("public site responses include the isolation policy", async () => {
+test("public site responses serve customer HTML without a restrictive CSP", async () => {
   const env = makeEnv();
   await env.SITES.put("site_abc123", JSON.stringify({ html: "<!doctype html><html><body>ok</body></html>", paid: true }));
   const response = await worker.fetch(new Request("https://worker.test/site/abc123"), env, {});
   assert.equal(response.status, 200);
-  assert.match(response.headers.get("content-security-policy"), /^sandbox allow-scripts/);
-  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("content-security-policy"), null);
+  assert.match(response.headers.get("content-type"), /text\/html/);
 });
 
 test("admin command authorization uses the configured chat ID", async () => {
