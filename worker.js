@@ -750,8 +750,27 @@ async function handlePayTweak(chatId,env){
 }
 
 async function handleTweakRequest(chatId,userText,site,env){
- const sites=await env.SITES.get(`sites_${chatId}`,"json")||[],owned=sites.find(x=>x.siteId===site.siteId&&x.paid===true);
- if(!owned){await sendMessage(env.TELEGRAM_TOKEN,chatId,"This website is still a preview. Complete payment before requesting edits.");return}
+ const sites=await env.SITES.get(`sites_${chatId}`,"json")||[],owned=sites.find(x=>x.siteId===site.siteId);
+ if(!owned)return;
+ if(owned.paid!==true){
+  let paymentUrl=owned.paymentUrl;
+  if(!paymentUrl||owned.paymentStatus==="failed"){
+   const payment=await initPaystack(chatId,owned.price,env.PAYSTACK_SECRET_KEY,owned.siteId,"site",null,null,env);
+   if(!payment?.authorization_url||!payment.reference){
+    await sendMessage(env.TELEGRAM_TOKEN,chatId,"❌ I couldn't create a payment link right now. Your preview is safe. Please try again in a moment or contact /support.");
+    return;
+   }
+   owned.paymentReference=payment.reference;
+   owned.paymentStatus="pending";
+   owned.paymentUrl=payment.authorization_url;
+   await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));
+   paymentUrl=payment.authorization_url;
+  }
+  await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,
+   `🔒 *Website edits are locked*\\n\\n*Website:* ${owned.name || "Your website"}\\n*Amount:* ₦${Number(owned.price).toLocaleString()}\\n\\nComplete payment to unlock your website and request edits. You can use the button below anytime—no need to scroll back through the chat.`,
+   [[{text:"💳 Complete payment",url:paymentUrl}]]);
+  return;
+ }
  if((owned.tweaksUsed||0)>=(owned.tweaksLimit||0)){await sendMessage(env.TELEGRAM_TOKEN,chatId,"🔒 Your free edits have been used. Pay ₦3,000 for 5 more: /pay_tweak");return}
  await env.JOB_QUEUE.send({jobId:generateId(),chatId,userText,siteId:owned.siteId,isTweak:true,createdAt:Date.now()});await sendMessage(env.TELEGRAM_TOKEN,chatId,"⏳ Applying changes... up to 3 minutes.")
 }
@@ -784,10 +803,10 @@ async function processNewSiteJob(job,env){
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
  if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];
- sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",paymentReference:p.reference,createdAt:Date.now()});
+ sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",paymentReference:p.reference,paymentUrl:p.authorization_url,createdAt:Date.now()});
  try{await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites))}
  catch(e){await env.SITES.delete(`site_${siteId}`);await env.SITES.delete(`pending_payment_${p.reference}`);console.error("Could not save site list:",e.message);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Could not save your website order. No payment link was issued; please try again.");return}
- await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\nPayment pending verification:\n${await shortenUrl(p.authorization_url)}\n\nUse /mysites to manage this preview.`)
+ await sendMessageWithButtons(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\nPayment is pending verification. Tap below whenever you are ready to complete payment.\n\nUse /mysites to manage this preview.`,[[{text:"💳 Complete payment",url:p.authorization_url}]])
 }
 
 async function processTweakJob(job,env){
