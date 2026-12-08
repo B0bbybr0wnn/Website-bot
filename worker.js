@@ -57,6 +57,22 @@ export default {
         } catch (err) { await releaseQueueJob(jobId, env); throw err; }
       } catch (err) {
         console.error("Queue job error:", err.message);
+        if (err?.code === "GEMINI_DAILY_QUOTA") {
+          try {
+            const noticeKey = `gemini_quota_notice_${jobId}`;
+            if (!await env.SITES.get(noticeKey)) {
+              const waitMinutes = Math.max(1, Math.ceil(Number(err.retryAfterSeconds || 3600) / 60));
+              await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
+                `⏳ Gemini's daily free-tier limit has been reached. Your website edit is safely queued and will retry automatically in about ${waitMinutes} minutes. You don't need to send the edit again.`);
+              await env.SITES.put(noticeKey, "sent", { expirationTtl: 86400 });
+            }
+          } catch (notifyError) {
+            console.error("Could not send Gemini quota notice:", notifyError.message);
+          }
+          await releaseQueueJob(jobId, env);
+          message.retry({ delaySeconds: Math.min(86400, Math.max(60, Number(err.retryAfterSeconds || 3600))) });
+          continue;
+        }
         const attempts = Number(message.attempts || 1);
         if (job.isTweak && attempts >= 3) {
           try {
@@ -1099,6 +1115,16 @@ async function callGemini(url, prompt, options = {}) {
           status: response.status, reason: lastReason, promptChars: requestPrompt.length,
           attempt: attempt + 1, maxAttempts
         }));
+        if (response.status === 429 && /free[_ -]?tier[_ -]?requests|requests per day|daily.*quota|quota exceeded/i.test(lastReason)) {
+          const retryMatch = lastReason.match(/retry in\\s+(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?/i);
+          const retryAfterSeconds = retryMatch
+            ? Math.ceil((Number(retryMatch[1] || 0) * 3600) + (Number(retryMatch[2] || 0) * 60) + Number(retryMatch[3] || 0))
+            : 3600;
+          const quotaError = new Error("Gemini daily free-tier quota exhausted");
+          quotaError.code = "GEMINI_DAILY_QUOTA";
+          quotaError.retryAfterSeconds = Math.max(60, retryAfterSeconds);
+          throw quotaError;
+        }
         if (attempt < maxAttempts - 1 && [429, 500, 502, 503, 504].includes(response.status)) {
           await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
           continue;
