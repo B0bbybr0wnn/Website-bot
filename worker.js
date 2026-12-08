@@ -91,7 +91,10 @@ async function handleCallbackQuery(query, env) {
     }
 
     if (data.startsWith("order_")) {
-      const domain = data.substring(6);
+      const token = data.substring(6);
+      const domain = await env.SITES.get(`domainpick_${chatId}_${token}`);
+      if (!domain) { await sendMessage(env.TELEGRAM_TOKEN, chatId, "That domain selection expired. Search again with /buydomain."); return; }
+      await env.SITES.delete(`domainpick_${chatId}_${token}`);
       await handlePickDomain(chatId, domain, env);
       return;
     }
@@ -299,7 +302,14 @@ async function handleDomainSearch(chatId,rawName,env){
  {ext:".com.ng",price:25000,rdap:`https://rdap.nic.net.ng/domain/${name}.com.ng`}];
  const results=await Promise.all(exts.map(async e=>{try{const r=await fetch(e.rdap,{headers:{Accept:"application/rdap+json, application/json"},signal:AbortSignal.timeout(8000)});const ct=(r.headers.get("content-type")||"").toLowerCase(),raw=await r.text();let d=null;try{d=JSON.parse(raw)}catch(_){}if(r.status===200)return {...e,available:false};if(r.status===404&&d&&Number(d.errorCode)===404&&ct.includes("json"))return {...e,available:true};return {...e,available:null}}catch(_){return {...e,available:null}}}));
  const avail=results.filter(x=>x.available===true);let list="";results.forEach(x=>{list+=x.available===true?`✅ ${name}${x.ext} — ₦${x.price.toLocaleString()}\n`:x.available===false?`❌ ${name}${x.ext} (registered)\n`:`⚠️ ${name}${x.ext} (could not verify)\n`});list+=avail.length?"\nSelect an available domain for a manual registration order:":"\nNo domain was confirmed available. Try another name or check again later.";
- const buttons=[];for(let i=0;i<avail.length;i+=2){const row=[{text:`✅ ${avail[i].ext}`,callback_data:`order_${name}${avail[i].ext}`}];if(avail[i+1])row.push({text:`✅ ${avail[i+1].ext}`,callback_data:`order_${name}${avail[i+1].ext}`});buttons.push(row)}buttons.push([{text:"🔄 Try Another",callback_data:"try_another"}]);await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,list,buttons)
+ const buttons=[];
+  for(let i=0;i<avail.length;i+=2){
+    const tokenA=generateId();await env.SITES.put(`domainpick_${chatId}_${tokenA}`,`${name}${avail[i].ext}`,{expirationTtl:3600});
+    const row=[{text:`✅ ${avail[i].ext}`,callback_data:`order_${tokenA}`}];
+    if(avail[i+1]){const tokenB=generateId();await env.SITES.put(`domainpick_${chatId}_${tokenB}`,`${name}${avail[i+1].ext}`,{expirationTtl:3600});row.push({text:`✅ ${avail[i+1].ext}`,callback_data:`order_${tokenB}`})}
+    buttons.push(row)
+  }
+  buttons.push([{text:"🔄 Try Another",callback_data:"try_another"}]);await sendMessageWithButtons(env.TELEGRAM_TOKEN,chatId,list,buttons)
 }
 
 async function handlePickDomain(chatId,domain,env){
@@ -458,7 +468,7 @@ async function handleMySites(chatId, env) {
   let list = "🌐 *Your Websites:*\n\n";
   sites.forEach((s, i) => {
     const isActive = s.siteId === activeId ? " ⬅️" : "";
-    const status = s.paid ? `✅ ${Math.max(0,(s.tweaksLimit||0)-(s.tweaksUsed||0))} edits` : `⏳ Preview · payment pending`;
+    const status = s.paid ? `✅ ${Math.max(0,(s.tweaksLimit||0)-(s.tweaksUsed||0))} edits` : `⏳ Preview · ${s.paymentStatus || "unpaid"}`;
     list += `*${i + 1}.* ${s.name} — ${status}${isActive}\n${baseUrl}/site/${s.siteId}\n\n`;
   });
   list += "`/switch N` · `/delete N`";
@@ -473,7 +483,9 @@ async function handleSwitch(chatId,index,env){
 
 async function handleDelete(chatId,index,env){
  const sites=await env.SITES.get(`sites_${chatId}`,"json")||[];if(!Number.isInteger(index)||index<1||index>sites.length){await sendMessage(env.TELEGRAM_TOKEN,chatId,"Invalid website number. Use /mysites.");return}
- const site=sites[index-1];sites.splice(index-1,1);await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));await env.SITES.delete(`site_${site.siteId}`);
+ const site=sites[index-1];
+ if(!site.paid&&site.paymentStatus==="pending"){await sendMessage(env.TELEGRAM_TOKEN,chatId,"This preview has an active payment link. Wait for the payment link to expire before deleting it, so a payment in progress is not lost.");return}
+ sites.splice(index-1,1);await env.SITES.put(`sites_${chatId}`,JSON.stringify(sites));await env.SITES.delete(`site_${site.siteId}`);
  try{await env.BLOG_DB.prepare("DELETE FROM posts WHERE site_id=?").bind(site.siteId).run()}catch(e){console.error("Blog cleanup:",e.message)}
  if(await env.SITES.get(`active_${chatId}`)===site.siteId){if(sites.length)await env.SITES.put(`active_${chatId}`,sites[0].siteId);else await env.SITES.delete(`active_${chatId}`)}
  await sendMessage(env.TELEGRAM_TOKEN,chatId,`🗑️ Deleted: *${site.name}*`)
@@ -510,7 +522,10 @@ async function processNewSiteJob(job,env){
  await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
  if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
- const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",createdAt:Date.now()});await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
+ const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];
+ sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",paymentReference:p.reference,createdAt:Date.now()});
+ try{await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites))}
+ catch(e){await env.SITES.delete(`site_${siteId}`);await env.SITES.delete(`pending_payment_${p.reference}`);console.error("Could not save site list:",e.message);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Could not save your website order. No payment link was issued; please try again.");return}
  await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\nPayment pending verification:\n${await shortenUrl(p.authorization_url)}\n\nUse /mysites to manage this preview.`)
 }
 
