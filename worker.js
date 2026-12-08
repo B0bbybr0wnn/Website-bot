@@ -1165,29 +1165,27 @@ function buildEditContext(html, request) {
     if (overlap) { overlap.start = Math.min(overlap.start, start); overlap.end = Math.max(overlap.end, end); }
     else windows.push({ start, end });
   };
-  addWindow(0, Math.min(source.length, 1800));
-  const structural = /<(?:nav|header|main|section|footer|script|style)\b[^>]*>|<a\b[^>]*href=[^>]*>|<button\b[^>]*>/gi;
-  let match, count = 0;
-  while ((match = structural.exec(source)) && count < 90) {
-    if (/nav|header|main|section|footer/i.test(match[0])) addWindow(match.index, match.index + 850);
-    count++;
-  }
+  // Prioritize the exact areas named in the request before generic page structure.
+  addWindow(0, Math.min(source.length, 1400));
   const stop = new Set(["with","that","this","from","have","must","make","every","page","pages","website","existing","functional","professional","ensure","should","their","about","into","will"]);
-  const words = [...new Set(String(request).toLowerCase().match(/[a-z][a-z0-9_-]{3,}/g) || [])].filter(w => !stop.has(w)).slice(0,24);
+  const words = [...new Set(String(request).toLowerCase().match(/[a-z][a-z0-9_-]{3,}/g) || [])].filter(w => !stop.has(w)).slice(0,30);
   for (const word of words) {
     const re = new RegExp(word, "ig");
     let hits = 0, hit;
-    while ((hit = re.exec(source)) && hits < 3) { addWindow(hit.index - 500, hit.index + 900); hits++; }
+    while ((hit = re.exec(source)) && hits < 4) { addWindow(hit.index - 550, hit.index + 950); hits++; }
   }
+  // Add navigation and page-section context after request-specific matches.
+  const structural = /<(?:nav|header|main|section|footer)\\b[^>]*>/gi;
+  let match, count = 0;
+  while ((match = structural.exec(source)) && count < 45) { addWindow(match.index, match.index + 650); count++; }
   windows.sort((x,y) => x.start - y.start);
   let context = "";
   for (const w of windows) {
     const piece = source.slice(w.start, w.end);
-    if (context.length + piece.length <= 14500) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
+    if (context.length + piece.length <= 14500) context += "\\n\\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\\n" + piece;
   }
   return context;
 }
-
 async function callGroqEditPatch(currentHtml, tweakRequest, apiKey) {
   const context = buildEditContext(currentHtml, tweakRequest);
   const prompt = `You are a precise HTML patch generator. Return ONLY valid JSON in this shape:
