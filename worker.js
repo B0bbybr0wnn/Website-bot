@@ -1175,14 +1175,14 @@ function buildEditContext(html, request) {
     while ((hit = re.exec(source)) && hits < 4) { addWindow(hit.index - 550, hit.index + 950); hits++; }
   }
   // Add navigation and page-section context after request-specific matches.
-  const structural = /<(?:nav|header|main|section|footer)\\b[^>]*>/gi;
+  const structural = /<(?:nav|header|main|section|footer)\b[^>]*>/gi;
   let match, count = 0;
   while ((match = structural.exec(source)) && count < 45) { addWindow(match.index, match.index + 650); count++; }
   windows.sort((x,y) => x.start - y.start);
   let context = "";
   for (const w of windows) {
     const piece = source.slice(w.start, w.end);
-    if (context.length + piece.length <= 14500) context += "\\n\\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\\n" + piece;
+    if (context.length + piece.length <= 14500) context += "\n\n[HTML excerpt offsets " + w.start + "-" + w.end + "]\n" + piece;
   }
   return context;
 }
@@ -1200,8 +1200,8 @@ ${context}
 Rules:
 - Make the smallest safe changes that fulfil the request.
 - Each find string must be copied exactly from an excerpt and occur exactly once in the full original HTML.
-- Keep find strings short but unique (about 80-500 characters). Do not include excerpt labels.
-- Return 1 to 8 non-overlapping operations. If no safe targeted edit can be made, return {"operations":[]}.
+- Keep find strings short but unique (about 25-180 characters). Do not include excerpt labels.
+- Return 1 to 8 non-overlapping operations. Do not return an empty array when a reasonable safe edit is possible.
 - Preserve unrelated markup, IDs, navigation, forms, styles, scripts and integrations.
 - Do not add fake links, fake backend behavior, or placeholder functionality.
 - Return valid JSON only. No markdown or explanation.`;
@@ -1219,7 +1219,7 @@ Rules:
   let raw = String(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || "").trim();
   raw = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   let parsed; try { parsed = JSON.parse(raw); } catch (_) { throw new Error("Groq returned invalid edit patch JSON"); }
-  if (!Array.isArray(parsed.operations) || parsed.operations.length < 1 || parsed.operations.length > 8) throw new Error("Groq could not produce a safe targeted edit patch");
+  if (!Array.isArray(parsed.operations) || parsed.operations.length < 1 || parsed.operations.length > 8) { console.error("Groq returned no usable patch operations.", { responseChars: raw.length, responsePreview: raw.slice(0,500), operationCount: Array.isArray(parsed.operations) ? parsed.operations.length : null }); throw new Error("Groq returned no usable targeted edit operations"); }
   let updated = String(currentHtml);
   for (const op of parsed.operations) {
     if (!op || typeof op.find !== "string" || !op.find || typeof op.replace !== "string") throw new Error("Groq returned a malformed edit operation");
