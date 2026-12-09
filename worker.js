@@ -1693,6 +1693,42 @@ async function callGemini(url, prompt, options = {}) {
   throw unavailable;
 }
 
+function buildGroqFallbackPrompt(originalPrompt) {
+  const source = String(originalPrompt || "");
+  const briefMarker = "CUSTOMER WEBSITE BRIEF:";
+  const repairMarker = "CUSTOMER'S ORIGINAL BRIEF:";
+  const isRepair = source.includes(repairMarker);
+  let brief = "";
+  if (isRepair) {
+    const start = source.indexOf(repairMarker) + repairMarker.length;
+    const end = source.indexOf("\n\nPURCHASED PLAN:", start);
+    brief = source.slice(start, end > start ? end : start + 7000).trim();
+  } else if (source.includes(briefMarker)) {
+    brief = source.slice(source.indexOf(briefMarker) + briefMarker.length).trim();
+  } else {
+    brief = source.slice(-7000);
+  }
+  const planMatch = source.match(/PURCHASED PLAN:\s*([^\n]+)/i);
+  const plan = planMatch ? planMatch[1].trim() : (source.match(/(?:STARTER|BUSINESS|COMPLEX)\s*[—-]\s*₦[\d,]+/i)?.[0] || "Use the scope stated in the customer's brief.");
+  const failureStart = source.indexOf("QUALITY FAILURES THAT MUST BE FIXED:");
+  let failures = "";
+  if (failureStart >= 0) {
+    const end = source.indexOf("\n\nCURRENT WEBSITE HTML TO REPAIR:", failureStart);
+    failures = source.slice(failureStart + "QUALITY FAILURES THAT MUST BE FIXED:".length, end > failureStart ? end : failureStart + 1800).trim();
+  }
+  brief = brief.slice(0, 6500);
+  const repairText = isRepair ? "\n\nREPAIR THESE QUALITY FAILURES:\n" + failures + "\nRebuild cleanly from the original brief if needed; do not return the failed short output." : "";
+  return "You are WebPanda, a senior web designer and front-end engineer. Build a complete, polished, responsive website from the customer's exact brief. Return ONLY a complete self-contained HTML5 document with embedded CSS and vanilla JS, starting <!DOCTYPE html> and ending </html>.\n\n" +
+    "PLAN: " + plan + repairText + "\n\nMANDATORY:\n" +
+    "- Follow the customer's business, audience, requested pages, content, style and features; do not use a generic template.\n" +
+    "- Starter: one polished static page. Business: at least 3 genuinely distinct navigable page views. Complex: at least 5 genuinely distinct navigable page views. Scrolling sections do not count as separate pages.\n" +
+    "- Implement requested controls and front-end interactions. Make navigation, menus, forms, search, filters, booking and cart interfaces work where requested.\n" +
+    "- Responsive mobile-first layout, accessible labels/focus states, viewport meta tag, no horizontal overflow.\n" +
+    "- Do not invent business facts or pretend remote payments, authentication, messages or database actions succeeded without a real integration.\n" +
+    "- No markdown, explanation, fake functionality or code fences. Do not truncate the document.\n\n" +
+    "CUSTOMER'S COMPLETE BRIEF AND ASSET NOTES:\n" + brief;
+}
+
 async function callWithFallback(geminiUrl, prompt, env, options = {}) {
   try {
     return await callGemini(geminiUrl, prompt, options);
@@ -1701,7 +1737,9 @@ async function callWithFallback(geminiUrl, prompt, env, options = {}) {
     if (!retryable || !env.GROQ_API_KEY) throw geminiError;
     console.warn("Gemini unavailable; attempting Groq fallback.", { reason: geminiError.code });
     try {
-      const html = await callGroq(prompt, env.GROQ_API_KEY);
+      const groqPrompt = buildGroqFallbackPrompt(prompt);
+      console.log("Prepared compact Groq fallback prompt.", { originalPromptChars: String(prompt).length, compactPromptChars: groqPrompt.length });
+      const html = await callGroq(groqPrompt, env.GROQ_API_KEY);
       if (!isCompleteHtml(html)) throw new Error("Groq returned incomplete HTML");
       console.log("Groq fallback completed successfully.");
       return html;
