@@ -1338,7 +1338,7 @@ Return exactly one complete, self-contained HTML5 document, with embedded <style
   const assetBrief = formatUploadedAssetBrief(uploadedAssets);
   const fullPrompt = systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt + assetBrief;
   let html = await callWithFallback(url, fullPrompt, env);
-  const initialAudit = auditWebsiteQuality(html, tier);
+  const initialAudit = auditWebsiteQuality(html, tier, userPrompt)
   if (!initialAudit.ok) {
     console.warn("Generated website failed plan quality gate; requesting repair.", {
       tier, issues: initialAudit.issues, htmlChars: html.length
@@ -1362,10 +1362,11 @@ REPAIR REQUIREMENTS:
 - Put clear navigation links in a real <nav>. Each page view must have its own matching destination and substantial page-specific content. Do not count several scrolling sections on one landing page as separate pages.
 - Implement page navigation so only the selected page view is shown at a time, with working browser back/forward and direct hash navigation.
 - Keep all requested functionality. Do not remove a feature to shorten the document.
+- Implement every missing customer-requested feature as a visible, usable interface with working front-end interactions. Never claim remote payments, authentication, or database actions that are not actually connected.
 - Keep it responsive, accessible, and functional on mobile and desktop.
 - Start with <!DOCTYPE html>; include complete <html>, <body>, closing </body> and </html>. Return compact but readable complete HTML only.`;
     html = await callWithFallback(url, repairPrompt, env, { compactOnRetry: true });
-    const repairedAudit = auditWebsiteQuality(html, tier);
+    const repairedAudit = auditWebsiteQuality(html, tier, userPrompt)
     if (!repairedAudit.ok) {
       console.error("Website still failed plan quality gate after repair; refusing to save.", {
         tier, issues: repairedAudit.issues, htmlChars: html.length
@@ -1546,7 +1547,26 @@ function applyResponsiveSafetyNet(value) {
   return html;
 }
 
-function auditWebsiteQuality(value, tier) {
+function detectRequestedWebsiteFeatures(brief) {
+  const text = String(brief || "").toLowerCase();
+  const rules = [
+    { name: "booking or appointment flow", re: /\b(book(?:ing)?|appointment(?:s)?|reservation(?:s)?|schedule a visit|schedule a consultation)\b/i, check: /<form\b|type\s*=\s*["']date["']|type\s*=\s*["']time["']|booking|appointment|reservation|schedule/i },
+    { name: "e-commerce catalogue and cart", re: /\b(online store|e-?commerce|shop(?:ping)? cart|checkout|sell products|product catalogue|product catalog)\b/i, check: /add to cart|shopping cart|checkout|product(s)?|cart-count/i },
+    { name: "login or account interface", re: /\b(login|log in|sign in|register|sign up|user account|member account|authentication)\b/i, check: /type\s*=\s*["']password["']|login|log in|sign in|register|sign up|account/i },
+    { name: "dashboard or admin interface", re: /\b(dashboard|admin panel|admin portal|management portal)\b/i, check: /dashboard|admin panel|overview|analytics|management/i },
+    { name: "search and filtering", re: /\b(search bar|search function|searchable|search and filter|filter(?:ing)?|sort(?:ing)?)\b/i, check: /type\s*=\s*["']search["']|\bsearch\b|\bfilter\b/i },
+    { name: "gallery or portfolio", re: /\b(photo gallery|image gallery|portfolio|project showcase)\b/i, check: /gallery|portfolio|project(s)?|\.jpg|\.png|\.webp/i },
+    { name: "contact form", re: /\b(contact form|enquiry form|inquiry form|send us a message)\b/i, check: /<form\b[\s\S]*?(?:email|message|textarea)|textarea|type\s*=\s*["']email["']/i }
+  ];
+  return rules.filter(rule => {
+    const match = rule.re.exec(text);
+    if (!match) return false;
+    const before = text.slice(Math.max(0, match.index - 45), match.index);
+    return !/(?:\bno\s+(?:need|longer|booking|login|account|search|gallery|contact form)|\bwithout\s+(?:booking|login|accounts?|search|gallery)|\bdo not (?:add|include|need)|\bdon't (?:add|include|need))\b[^.!?]{0,35}$/i.test(before);
+  });
+}
+
+function auditWebsiteQuality(value, tier, userBrief = "") {
   const html = String(value || "");
   const minimumViews = tier === "Complex" ? 5 : tier === "Business" ? 3 : 0;
   const issues = [];
@@ -1577,7 +1597,11 @@ function auditWebsiteQuality(value, tier) {
     issues.push("The Complex website is unusually small (" + html.length +
       " characters) for the requested multi-page scope. Add substantial page-specific content and implement the requested features.");
   }
-  return { ok: issues.length === 0, issues, pageViews };
+  const missingFeatures = detectRequestedWebsiteFeatures(userBrief).filter(feature => !feature.check.test(html));
+  for (const feature of missingFeatures) {
+    issues.push("The customer explicitly requested " + feature.name + ", but the generated website does not appear to include the required interface or controls.");
+  }
+  return { ok: issues.length === 0, issues, pageViews, missingFeatures: missingFeatures.map(feature => feature.name) };
 }
 
 function isCompleteHtml(value) {
