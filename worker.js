@@ -1326,7 +1326,51 @@ OUTPUT CONTRACT:
 Return exactly one complete, self-contained HTML5 document, with embedded <style> and <script>. Include functional vanilla JavaScript for requested interactions such as menus, navigation, tabs, accordions, filters, and form validation. Do not omit JavaScript merely because CSS is also present. If no interaction is needed, include only a minimal harmless script rather than inventing features. No markdown, explanations, plan commentary, or code fences. Begin with <!DOCTYPE html> and include closing </html>. Do not omit required pages, sections, CSS, JavaScript, or functionality, and do not truncate the document.`;
 
   const assetBrief = formatUploadedAssetBrief(uploadedAssets);
-  return await callWithFallback(url, systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt + assetBrief, env);
+  const fullPrompt = systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt + assetBrief;
+  let html = await callWithFallback(url, fullPrompt, env);
+  const initialAudit = auditWebsiteQuality(html, tier);
+  if (!initialAudit.ok) {
+    console.warn("Generated website failed plan quality gate; requesting repair.", {
+      tier, issues: initialAudit.issues, htmlChars: html.length
+    });
+    const repairPrompt = `You are repairing a website that failed its plan quality check. Return ONLY one complete, self-contained HTML5 document. Do not explain anything.
+
+CUSTOMER'S ORIGINAL BRIEF:
+${String(userPrompt).slice(0, 9000)}
+
+PURCHASED PLAN: ${tier}
+QUALITY FAILURES THAT MUST BE FIXED:
+${initialAudit.issues.map((issue, i) => (i + 1) + ". " + issue).join("\n")}
+
+CURRENT WEBSITE HTML TO REPAIR:
+${html}
+
+REPAIR REQUIREMENTS:
+- Preserve the customer's business identity, requested content, design direction, images, links and any working features.
+- Do not replace the website with a generic template or a short landing page.
+- Business requires at least 3 genuinely distinct, navigable page views; Complex requires at least 5 genuinely distinct, navigable page views. Build more when the brief calls for them.
+- Put clear navigation links in a real <nav>. Each page view must have its own matching destination and substantial page-specific content. Do not count several scrolling sections on one landing page as separate pages.
+- Implement page navigation so only the selected page view is shown at a time, with working browser back/forward and direct hash navigation.
+- Keep all requested functionality. Do not remove a feature to shorten the document.
+- Keep it responsive, accessible, and functional on mobile and desktop.
+- Start with <!DOCTYPE html>; include complete <html>, <body>, closing </body> and </html>. Return compact but readable complete HTML only.`;
+    html = await callWithFallback(url, repairPrompt, env, { compactOnRetry: true });
+    const repairedAudit = auditWebsiteQuality(html, tier);
+    if (!repairedAudit.ok) {
+      console.error("Website still failed plan quality gate after repair; refusing to save.", {
+        tier, issues: repairedAudit.issues, htmlChars: html.length
+      });
+      const error = new Error("Generated website did not meet the " + tier + " plan quality requirements after automatic repair: " + repairedAudit.issues.join("; "));
+      error.code = "WEBSITE_QUALITY_FAILED";
+      throw error;
+    }
+    console.log("Website passed plan quality gate after automatic repair.", {
+      tier, pageViews: repairedAudit.pageViews, htmlChars: html.length
+    });
+  } else {
+    console.log("Website passed plan quality gate.", { tier, pageViews: initialAudit.pageViews, htmlChars: html.length });
+  }
+  return html;
 }
 
 async function generateTweak(currentHtml, tweakRequest, env, uploadedAssets = []) {
@@ -1490,6 +1534,40 @@ function applyResponsiveSafetyNet(value) {
     html = html.replace(/<\/head\s*>/i, safetyCss + "\n</head>");
   }
   return html;
+}
+
+function auditWebsiteQuality(value, tier) {
+  const html = String(value || "");
+  const minimumViews = tier === "Complex" ? 5 : tier === "Business" ? 3 : 1;
+  const issues = [];
+  if (!isCompleteHtml(html)) return { ok: false, issues: ["The output is not a complete HTML document."], pageViews: 0 };
+
+  // Count destinations exposed by the primary navigation, not merely section tags.
+  const navBlocks = html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi) || [];
+  const ids = new Set();
+  for (const match of html.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)) ids.add(match[1]);
+  const destinations = new Set();
+  for (const nav of navBlocks) {
+    for (const link of nav.matchAll(/<a\b[^>]*href\s*=\s*["']#([^"'?]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+      const raw = link[1].replace(/^\//, "").replace(/^#/, "");
+      const target = raw.split("/").filter(Boolean).pop() || raw;
+      if (ids.has(target)) destinations.add(target);
+    }
+  }
+  const pageViews = destinations.size;
+  if (pageViews < minimumViews) {
+    issues.push(tier + " plan requires at least " + minimumViews +
+      " distinct, navigable page views; the primary navigation currently exposes only " + pageViews +
+      " matching page destinations. Separate pages must not be replaced by a single scrolling landing page.");
+  }
+  if (tier !== "Starter" && navBlocks.length === 0) {
+    issues.push("The website is missing a semantic <nav> element containing working page navigation.");
+  }
+  if (tier === "Complex" && html.length < 12000) {
+    issues.push("The Complex website is unusually small (" + html.length +
+      " characters) for the requested multi-page scope. Add substantial page-specific content and implement the requested features.");
+  }
+  return { ok: issues.length === 0, issues, pageViews };
 }
 
 function isCompleteHtml(value) {
