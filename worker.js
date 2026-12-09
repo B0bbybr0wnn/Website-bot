@@ -1604,41 +1604,59 @@ async function callWithFallback(geminiUrl, prompt, env, options = {}) {
 }
 
 async function callGroq(prompt, apiKey) {
-  // Groq's on-demand tier has a strict TPM budget. Reserve room for the prompt
-  // and cap output instead of requesting the model's much larger default budget.
-  const estimatedInputTokens = Math.ceil(String(prompt).length / 4);
-  const availableTokens = 7600 - estimatedInputTokens;
-  const maxCompletionTokens = Math.min(4096, availableTokens);
-  if (maxCompletionTokens < 1024) {
-    const error = new Error("Groq fallback prompt is too large for the current 8,000 TPM limit (" + estimatedInputTokens + " estimated input tokens).");
-    error.code = "GROQ_PROMPT_TOO_LARGE";
-    throw error;
+  // Keep the combined prompt + completion inside Groq's 8,000 TPM allowance,
+  // while giving full website documents more room than the old 4,096-token cap.
+  let requestPrompt = String(prompt);
+  let lastFailure = "Groq returned incomplete HTML";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const estimatedInputTokens = Math.ceil(requestPrompt.length / 4);
+    const maxCompletionTokens = Math.min(6400, 7600 - estimatedInputTokens);
+    if (maxCompletionTokens < 1024) {
+      const error = new Error("Groq fallback prompt is too large for the current 8,000 TPM limit (" + estimatedInputTokens + " estimated input tokens).");
+      error.code = "GROQ_PROMPT_TOO_LARGE";
+      throw error;
+    }
+    console.log("Groq fallback request budget:", JSON.stringify({
+      attempt: attempt + 1, estimatedInputTokens, maxCompletionTokens,
+      estimatedTotalTokens: estimatedInputTokens + maxCompletionTokens
+    }));
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-120b",
+        messages: [{ role: "user", content: requestPrompt }],
+        max_completion_tokens: maxCompletionTokens,
+        temperature: 0.2
+      }),
+      signal: AbortSignal.timeout(120000)
+    });
+    let data;
+    try { data = await response.json(); } catch (_) { data = {}; }
+    if (!response.ok) {
+      const reason = data.error?.message || "HTTP " + response.status;
+      console.error("Groq API error:", JSON.stringify({ status: response.status, reason: String(reason).slice(0, 300), attempt: attempt + 1 }));
+      const error = new Error("Groq API error: " + String(reason).slice(0, 300));
+      error.code = "GROQ_API_ERROR";
+      throw error;
+    }
+    const choice = data.choices?.[0] || {};
+    const finishReason = choice.finish_reason || null;
+    let html = String(choice.message?.content || "").trim();
+    html = html.replace(/^\`\`\`(?:html)?\\s*/i, "").replace(/\\s*\`\`\`$/, "").trim();
+    if (isCompleteHtml(html)) return html;
+    lastFailure = "Groq returned incomplete HTML" + (finishReason ? " (finish_reason=" + finishReason + ")" : "");
+    console.error("Groq returned incomplete website HTML:", JSON.stringify({
+      attempt: attempt + 1, finishReason, outputChars: html.length,
+      maxCompletionTokens, responsePreview: html.slice(0, 180),
+      responseTail: html.slice(-350)
+    }));
+    if (attempt === 0) {
+      requestPrompt = requestPrompt +
+        "\\n\\nFINAL OUTPUT RETRY: Your previous response did not contain a complete HTML document. Return the entire website again as compact, minified HTML. Keep every requested page, navigation item, and essential interaction, but remove comments, decorative repetition, and unnecessary whitespace. Do not explain anything. Start with <!DOCTYPE html> and finish with </html>.";
+    }
   }
-  console.log("Groq fallback request budget:", JSON.stringify({
-    estimatedInputTokens, maxCompletionTokens, estimatedTotalTokens: estimatedInputTokens + maxCompletionTokens
-  }));
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
-    body: JSON.stringify({
-      model: "openai/gpt-oss-120b",
-      messages: [{ role: "user", content: prompt }],
-      max_completion_tokens: maxCompletionTokens,
-      temperature: 0.2
-    }),
-    signal: AbortSignal.timeout(120000)
-  });
-  let data;
-  try { data = await response.json(); } catch (_) { data = {}; }
-  if (!response.ok) {
-    const reason = data.error?.message || "HTTP " + response.status;
-    console.error("Groq API error:", JSON.stringify({ status: response.status, reason: String(reason).slice(0, 300) }));
-    const error = new Error("Groq API error: " + String(reason).slice(0, 300));
-    error.code = "GROQ_API_ERROR";
-    throw error;
-  }
-  let html = String(data.choices?.[0]?.message?.content || "").trim();
-  html = html.replace(/^```(?:html)?\s*/i, "").replace(/\s*```$/i, "").trim();
-  if (!isCompleteHtml(html)) throw new Error("Groq returned incomplete HTML");
-  return html;
+  const error = new Error(lastFailure);
+  error.code = "GROQ_INCOMPLETE_HTML";
+  throw error;
 }
