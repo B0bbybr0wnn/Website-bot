@@ -60,25 +60,36 @@ export default {
           message.ack();
         } catch (err) { await releaseQueueJob(jobId, env); throw err; }
       } catch (err) {
-        console.error("Queue job error:", err.message);
         if (err?.code === "GROQ_RATE_LIMIT") {
+          // This is a recoverable provider throttle, not a failed customer job.
+          // Persist the retry count in the re-enqueued payload because queue.send()
+          // creates a fresh message whose delivery-attempt counter starts over.
           try {
-            const delaySeconds = Math.min(300, Math.max(15, Number(err.retryAfterSeconds || 30)));
+            const rateRetries = Math.max(0, Number(job.groqRateLimitRetries || 0)) + 1;
+            const providerWait = Math.max(15, Number(err.retryAfterSeconds || 30));
+            const backoff = Math.min(300, 30 * Math.pow(2, Math.min(rateRetries - 1, 4)));
+            const delaySeconds = Math.min(600, Math.max(providerWait + 5, backoff));
+            const retryJob = { ...job, groqRateLimitRetries: rateRetries, lastGroqRateLimitAt: Date.now() };
+            console.warn("Groq rate limit; preserving and rescheduling customer job.", {
+              jobId, retry: rateRetries, providerWaitSeconds: providerWait, delaySeconds
+            });
             const noticeKey = `groq_rate_notice_${jobId}`;
             if (!await env.SITES.get(noticeKey)) {
-              await sendMessage(env.TELEGRAM_TOKEN, job.chatId, `⏳ The AI service is busy right now. Your edit is safely queued and will retry automatically in about ${delaySeconds} seconds. You don't need to send it again.`);
+              await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
+                `⏳ The AI service is busy right now. Your request is safely queued and will retry automatically in about ${delaySeconds} seconds. You don't need to send it again.`);
               await env.SITES.put(noticeKey, "sent", { expirationTtl: 3600 });
             }
             await releaseQueueJob(jobId, env);
-            await env.JOB_QUEUE.send(job, { delaySeconds });
+            await env.JOB_QUEUE.send(retryJob, { delaySeconds });
             message.ack();
             continue;
           } catch (retryError) {
             console.error("Could not reschedule Groq rate-limited job:", retryError.message);
-            message.retry({ delaySeconds: 30 });
+            message.retry({ delaySeconds: 60 });
             continue;
           }
         }
+        console.error("Queue job error:", err.message);
         if (err?.code === "GEMINI_DAILY_QUOTA" || err?.code === "PROVIDER_UNAVAILABLE") {
           try {
             const noticeKey = `gemini_quota_notice_${jobId}`;
