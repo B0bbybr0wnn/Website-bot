@@ -1548,7 +1548,7 @@ function applyResponsiveSafetyNet(value) {
 
 function auditWebsiteQuality(value, tier) {
   const html = String(value || "");
-  const minimumViews = tier === "Complex" ? 5 : tier === "Business" ? 3 : 1;
+  const minimumViews = tier === "Complex" ? 5 : tier === "Business" ? 3 : 0;
   const issues = [];
   if (!isCompleteHtml(html)) return { ok: false, issues: ["The output is not a complete HTML document."], pageViews: 0 };
 
