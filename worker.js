@@ -1043,6 +1043,13 @@ async function processNewSiteJob(job,env){
  const assets=[...(job.assets||[]),...lateAssets].slice(0,20);
  if(lateAssets.length)await env.SITES.delete(`draft_assets_${job.chatId}`);
  const generatedHtml=await generateWebsite(job.userText,job.tier,env,assets);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
+ const finalAudit=auditWebsiteQuality(html,job.tier,job.userText);
+ if(!finalAudit.ok){
+  console.error("Final pre-save website quality audit failed; preview and payment link blocked.",{tier:job.tier,issues:finalAudit.issues,pageViews:finalAudit.pageViews,htmlChars:html.length});
+  const error=new Error("Final website quality check failed: "+finalAudit.issues.join("; "));
+  error.code="WEBSITE_QUALITY_FAILED"; throw error;
+ }
+ console.log("Final pre-save website quality audit passed.",{tier:job.tier,pageViews:finalAudit.pageViews,htmlChars:html.length});
  const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
  await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,assets,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
  const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
@@ -1360,7 +1367,7 @@ Return exactly one complete, self-contained HTML5 document, with embedded <style
 
   const assetBrief = formatUploadedAssetBrief(uploadedAssets);
   const fullPrompt = systemPrompt + "\n\nCUSTOMER WEBSITE BRIEF:\n" + userPrompt + assetBrief;
-  let html = await callWithFallback(url, fullPrompt, env);
+  let html = ensureClientSidePageRouter(await callWithFallback(url, fullPrompt, env));
   const initialAudit = auditWebsiteQuality(html, tier, userPrompt)
   if (!initialAudit.ok) {
     console.warn("Generated website failed plan quality gate; requesting repair.", {
@@ -1389,7 +1396,7 @@ REPAIR REQUIREMENTS:
 - Implement every missing customer-requested feature as a visible, usable interface with working front-end interactions. Never claim remote payments, authentication, or database actions that are not actually connected.
 - Keep it responsive, accessible, and functional on mobile and desktop.
 - Start with <!DOCTYPE html>; include complete <html>, <body>, closing </body> and </html>. Return compact but readable complete HTML only.`;
-    html = await callWithFallback(url, repairPrompt, env, { compactOnRetry: true });
+    html = ensureClientSidePageRouter(await callWithFallback(url, repairPrompt, env, { compactOnRetry: true }));
     const repairedAudit = auditWebsiteQuality(html, tier, userPrompt)
     if (!repairedAudit.ok) {
       console.error("Website still failed plan quality gate after repair; refusing to save.", {
@@ -1591,46 +1598,51 @@ function detectRequestedWebsiteFeatures(brief) {
 }
 
 function auditWebsiteQuality(value, tier, userBrief = "") {
-  const html = String(value || "");
-  const minimumViews = tier === "Complex" ? 5 : tier === "Business" ? 3 : 0;
-  const issues = [];
-  if (!isCompleteHtml(html)) return { ok: false, issues: ["The output is not a complete HTML document."], pageViews: 0 };
-
-  const navBlocks = html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi) || [];
-  const pageBlocks = [...html.matchAll(/<section\b(?=[^>]*\bdata-page\s*=\s*["']([^"']+)["'])[^>]*>/gi)];
-  const pageSlugs = [...new Set(pageBlocks.map(match => match[1].trim().toLowerCase()).filter(Boolean))];
+  const html = String(value || ""), minimumViews = tier === "Complex" ? 5 : tier === "Business" ? 3 : 0, issues = [];
+  if (!isCompleteHtml(html)) return { ok:false, issues:["The output is not a complete HTML document."], pageViews:0 };
+  const structuralHtml = html.replace(/<!--[\s\S]*?-->/g," ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi," ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi," ")
+    .replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi," ");
+  const bodyMatch = structuralHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i), bodyHtml = bodyMatch ? bodyMatch[1] : "";
+  const navBlocks = bodyHtml.match(/<nav\b[^>]*>[\s\S]*?<\/nav\s*>/gi) || [];
+  const pageBlocks = [...bodyHtml.matchAll(/<section\b(?=[^>]*\bdata-page\s*=\s*["']([^"']+)["'])[^>]*>/gi)];
+  const slugs = pageBlocks.map(m=>m[1].trim().toLowerCase()).filter(Boolean), uniqueSlugs = [...new Set(slugs)];
   const destinations = new Set();
-  for (const nav of navBlocks) {
-    for (const link of nav.matchAll(/<a\b[^>]*href\s*=\s*["']#([^"'?]+)["'][^>]*>/gi)) destinations.add(link[1].trim().toLowerCase());
-  }
-  const matchedPages = pageSlugs.filter(slug => destinations.has(slug));
-  const pageViews = matchedPages.length;
-
-  if (tier !== "Starter" && navBlocks.length === 0) issues.push("The website is missing a semantic <nav> element containing primary page navigation.");
-  if (pageViews < minimumViews) {
-    issues.push(tier + " requires at least " + minimumViews + " distinct page views implemented as <section data-page=\"slug\"> containers and linked from the primary navigation. The output currently has " + pageViews + " matching page containers. Ordinary scrolling sections do not count.");
-  }
+  for (const nav of navBlocks) for (const link of nav.matchAll(/<a\b[^>]*href\s*=\s*["']#([^"'?]+)["'][^>]*>/gi)) destinations.add(link[1].trim().toLowerCase());
+  const matchedPages = uniqueSlugs.filter(slug=>destinations.has(slug)), pageViews = matchedPages.length;
+  if (tier !== "Starter" && !navBlocks.length) issues.push("The website is missing a real primary navigation element in the rendered body.");
+  if (tier !== "Starter" && pageBlocks.length !== uniqueSlugs.length) issues.push("Page slugs are duplicated. Every page view must have its own unique data-page slug.");
+  if (pageViews < minimumViews) issues.push(tier+" requires at least "+minimumViews+" real page views. Only "+pageViews+" unique page sections are linked from primary navigation. Comments, scripts, templates and ordinary scrolling sections do not count.");
   if (tier !== "Starter") {
-    const routerScript = /querySelectorAll\s*\(\s*["'][^"']*data-page/i.test(html);
-    const hashHandling = /hashchange|location\.hash|popstate/i.test(html);
-    if (!routerScript || !hashHandling) issues.push("The multi-page site is missing a working client-side page router with direct hash loading and browser back/forward support.");
-    for (const match of pageBlocks) {
-      const slug = match[1].trim().toLowerCase();
+    const routerScript = /<script\b[^>]*>[\s\S]*?querySelectorAll\s*\(\s*["'][^"']*data-page/i.test(html);
+    const hashHandling = /<script\b[^>]*>[\s\S]*?(?:hashchange|location\.hash|popstate)/i.test(html);
+    if (!routerScript || !hashHandling) issues.push("The multi-page site is missing a real client-side router for direct hash loading and browser back/forward navigation.");
+    const pageTexts = [];
+    for (let i=0;i<pageBlocks.length;i++) {
+      const m=pageBlocks[i], slug=m[1].trim().toLowerCase();
       if (!matchedPages.includes(slug)) continue;
-      const start = match.index + match[0].length;
-      const next = pageBlocks.find(item => item.index > match.index);
-      const end = next ? next.index : html.length;
-      const segment = html.slice(start, end);
-      const visibleText = segment.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-      if (visibleText.length < 220) issues.push("The '" + slug + "' page is too thin (" + visibleText.length + " visible text characters). Give every page substantial, useful page-specific content.");
+      const from=m.index+m[0].length, next=pageBlocks[i+1];
+      const segment=bodyHtml.slice(from,next?next.index:bodyHtml.length)
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi," ").replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi," ")
+        .replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi," ").replace(/<!--[\s\S]*?-->/g," ")
+        .replace(/<[^>]+>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&")
+        .replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/&quot;|&#39;|&apos;/gi," ").replace(/\s+/g," ").trim();
+      const words=segment.split(/\s+/).filter(Boolean);
+      pageTexts.push({slug,text:segment.toLowerCase()});
+      if(segment.length<350||words.length<45) issues.push("The '"+slug+"' page has only "+words.length+" meaningful words ("+segment.length+" characters). Every page needs substantial, distinct customer-specific content.");
+    }
+    for(let i=0;i<pageTexts.length;i++) for(let j=i+1;j<pageTexts.length;j++) {
+      const a=new Set(pageTexts[i].text.split(/[^a-z0-9]+/).filter(w=>w.length>3)), b=new Set(pageTexts[j].text.split(/[^a-z0-9]+/).filter(w=>w.length>3));
+      if(!a.size||!b.size) continue; let overlap=0; for(const w of a) if(b.has(w)) overlap++;
+      if(overlap/Math.max(1,Math.min(a.size,b.size))>0.82) issues.push("The '"+pageTexts[i].slug+"' and '"+pageTexts[j].slug+"' pages contain substantially duplicated copy.");
     }
   }
-  if (tier === "Complex" && html.length < 18000) issues.push("The Complex website is too short (" + html.length + " characters). Build a substantial professional multi-page experience; target at least 18,000 characters.");
-  const missingFeatures = detectRequestedWebsiteFeatures(userBrief).filter(feature => !feature.check.test(html));
-  for (const feature of missingFeatures) issues.push("The customer explicitly requested " + feature.name + ", but the generated website does not appear to include the required interface or controls.");
-  return { ok: issues.length === 0, issues, pageViews, missingFeatures: missingFeatures.map(feature => feature.name) };
+  if(tier==="Complex"&&html.length<18000) issues.push("The Complex website is too short ("+html.length+" characters). Build a substantial professional multi-page experience; target at least 18,000 characters.");
+  const missingFeatures=detectRequestedWebsiteFeatures(userBrief).filter(f=>!f.check.test(structuralHtml));
+  for(const f of missingFeatures) issues.push("The customer explicitly requested "+f.name+", but the rendered website does not include the required interface or controls.");
+  return {ok:issues.length===0,issues,pageViews,missingFeatures:missingFeatures.map(f=>f.name)};
 }
-
 function isCompleteHtml(value) {
   if (typeof value !== "string" || value.startsWith("⏳")) return false;
   const html = value.trim();
