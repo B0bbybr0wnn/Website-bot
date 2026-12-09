@@ -1643,7 +1643,7 @@ async function callGroq(prompt, apiKey) {
     const choice = data.choices?.[0] || {};
     const finishReason = choice.finish_reason || null;
     let html = String(choice.message?.content || "").trim();
-    html = html.replace(/^\`\`\`(?:html)?\\s*/i, "").replace(/\\s*\`\`\`$/, "").trim();
+    html = html.replace(/^\`\`\`(?:html)?\s*/i, "").replace(/\s*\`\`\`$/, "").trim();
     if (isCompleteHtml(html)) return html;
     lastFailure = "Groq returned incomplete HTML" + (finishReason ? " (finish_reason=" + finishReason + ")" : "");
     console.error("Groq returned incomplete website HTML:", JSON.stringify({
@@ -1653,7 +1653,7 @@ async function callGroq(prompt, apiKey) {
     }));
     if (attempt === 0) {
       requestPrompt = requestPrompt +
-        "\\n\\nFINAL OUTPUT RETRY: Your previous response did not contain a complete HTML document. Return the entire website again as compact, minified HTML. Keep every requested page, navigation item, and essential interaction, but remove comments, decorative repetition, and unnecessary whitespace. Do not explain anything. Start with <!DOCTYPE html> and finish with </html>.";
+        "\n\nFINAL OUTPUT RETRY: Your previous response did not contain a complete HTML document. Return the entire website again as compact, minified HTML. Keep every requested page, navigation item, and essential interaction, but remove comments, decorative repetition, and unnecessary whitespace. Do not explain anything. Start with <!DOCTYPE html> and finish with </html>.";
     }
   }
   const error = new Error(lastFailure);
