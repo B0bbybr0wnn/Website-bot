@@ -1487,7 +1487,7 @@ Rules:
     if (/failed to validate json|failed_generation/i.test(detail)) {
       console.error("Groq rejected constrained edit-patch JSON generation.", { status: response.status, detail: detail.slice(0, 350), failedGeneration: String(data.error && data.error.failed_generation || "").slice(0, 500) });
     }
-    if (response.status === 429 || /rate limit reached|tokens per minute|TPM/i.test(detail)) {
+    if (response.status === 429 || /rate limit reached|tokens per minute|\\bTPM\\b/i.test(detail)) {
       const retryMatch = detail.match(/try again in\s+([\d.]+)s/i);
       const headerRetry = Number(response.headers.get("retry-after") || 0);
       const rateError = new Error("Groq rate limit reached: " + detail.slice(0,220));
@@ -1753,6 +1753,14 @@ async function callWithFallback(geminiUrl, prompt, env, options = {}) {
       return html;
     } catch (groqError) {
       console.error("Groq fallback failed:", groqError?.message || String(groqError));
+      // Preserve rate-limit classification so the queue can reschedule at the
+      // provider's Retry-After time instead of treating a short TPM window as an outage.
+      if (groqError?.code === "GROQ_RATE_LIMIT") {
+        const rateError = new Error("Groq is rate limited. Retry in about " + Number(groqError.retryAfterSeconds || 30) + " seconds.");
+        rateError.code = "GROQ_RATE_LIMIT";
+        rateError.retryAfterSeconds = Math.max(15, Number(groqError.retryAfterSeconds || 30));
+        throw rateError;
+      }
       const groqReason = String(groqError?.message || "unknown Groq error").slice(0, 300);
       const unavailable = new Error("Both Gemini and Groq providers are temporarily unavailable. Groq reason: " + groqReason);
       unavailable.code = "PROVIDER_UNAVAILABLE";
@@ -1793,9 +1801,17 @@ async function callGroq(prompt, apiKey) {
     let data;
     try { data = await response.json(); } catch (_) { data = {}; }
     if (!response.ok) {
-      const reason = data.error?.message || "HTTP " + response.status;
-      console.error("Groq API error:", JSON.stringify({ status: response.status, reason: String(reason).slice(0, 300), attempt: attempt + 1 }));
-      const error = new Error("Groq API error: " + String(reason).slice(0, 300));
+      const reason = String(data.error?.message || "HTTP " + response.status);
+      console.error("Groq API error:", JSON.stringify({ status: response.status, reason: reason.slice(0, 300), attempt: attempt + 1 }));
+      if (response.status === 429 || /rate limit reached|tokens per minute|\\bTPM\\b/i.test(reason)) {
+        const retryMatch = reason.match(/try again in\\s+([\\d.]+)s/i);
+        const retryHeader = Number(response.headers.get("retry-after") || 0);
+        const error = new Error("Groq rate limit reached: " + reason.slice(0, 260));
+        error.code = "GROQ_RATE_LIMIT";
+        error.retryAfterSeconds = Math.max(15, Math.ceil(retryHeader || (retryMatch ? Number(retryMatch[1]) : 30)));
+        throw error;
+      }
+      const error = new Error("Groq API error: " + reason.slice(0, 300));
       error.code = "GROQ_API_ERROR";
       throw error;
     }
