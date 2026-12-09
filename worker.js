@@ -1061,26 +1061,66 @@ async function releaseQueueJob(jobId, env, notBefore = 0) {
 }
 
 async function processNewSiteJob(job,env){
- const lateAssets=await env.SITES.get(`draft_assets_${job.chatId}`,"json")||[];
- const assets=[...(job.assets||[]),...lateAssets].slice(0,20);
- if(lateAssets.length)await env.SITES.delete(`draft_assets_${job.chatId}`);
- const generatedHtml=await generateWebsite(job.userText,job.tier,env,assets);if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");const html=applyResponsiveSafetyNet(generatedHtml);
- const finalAudit=auditWebsiteQuality(html,job.tier,job.userText);
- if(!finalAudit.ok){
-  console.error("Final pre-save website quality audit failed; preview and payment link blocked.",{tier:job.tier,issues:finalAudit.issues,pageViews:finalAudit.pageViews,htmlChars:html.length});
-  const error=new Error("Final website quality check failed: "+finalAudit.issues.join("; "));
-  error.code="WEBSITE_QUALITY_FAILED"; throw error;
+ const jobId=String(job.jobId||"");
+ if(!jobId)throw new Error("New website job is missing its idempotency key.");
+ await env.BLOG_DB.prepare("CREATE TABLE IF NOT EXISTS site_job_results(job_id TEXT PRIMARY KEY,chat_id TEXT NOT NULL,site_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL,payment_reference TEXT,payment_url TEXT,notification_claimed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)").run();
+ const proposedSiteId=generateId(),now=Date.now();
+ await env.BLOG_DB.prepare("INSERT OR IGNORE INTO site_job_results(job_id,chat_id,site_id,status,created_at,updated_at) VALUES(?,?,?,'generating',?,?)").bind(jobId,String(job.chatId),proposedSiteId,now,now).run();
+ const result=await env.BLOG_DB.prepare("SELECT * FROM site_job_results WHERE job_id=?").bind(jobId).first();
+ if(!result||String(result.chat_id)!==String(job.chatId))throw new Error("Website job idempotency record ownership mismatch.");
+ if(result.status==="notified"){console.log("Website job already delivered; skipping duplicate generation and preview.",{jobId,siteId:result.site_id});return;}
+ const siteId=String(result.site_id),siteKey=`site_${siteId}`,base="https://website-bot.bobbyjohon8585.workers.dev";
+ let siteData=await env.SITES.get(siteKey,"json");
+ if(!siteData||typeof siteData.html!=="string"){
+  const lateAssets=await env.SITES.get(`draft_assets_${job.chatId}`,"json")||[];
+  const assets=[...(job.assets||[]),...lateAssets].slice(0,20);
+  const generatedHtml=await generateWebsite(job.userText,job.tier,env,assets);
+  if(!isCompleteHtml(generatedHtml))throw Error("AI provider returned incomplete website HTML");
+  const html=applyResponsiveSafetyNet(generatedHtml),finalAudit=auditWebsiteQuality(html,job.tier,job.userText);
+  if(!finalAudit.ok){
+   console.error("Final pre-save website quality audit failed; preview and payment link blocked.",{tier:job.tier,issues:finalAudit.issues,pageViews:finalAudit.pageViews,htmlChars:html.length});
+   const error=new Error("Final website quality check failed: "+finalAudit.issues.join("; "));
+   error.code="WEBSITE_QUALITY_FAILED";throw error;
+  }
+  console.log("Final pre-save website quality audit passed.",{tier:job.tier,pageViews:finalAudit.pageViews,htmlChars:html.length});
+  const finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
+  siteData={html:finalHtml,assets,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now(),creationJobId:jobId};
+  await env.SITES.put(siteKey,JSON.stringify(siteData));
+  if(lateAssets.length)await env.SITES.delete(`draft_assets_${job.chatId}`);
+  await env.BLOG_DB.prepare("UPDATE site_job_results SET status='site_saved',updated_at=? WHERE job_id=?").bind(Date.now(),jobId).run();
  }
- console.log("Final pre-save website quality audit passed.",{tier:job.tier,pageViews:finalAudit.pageViews,htmlChars:html.length});
- const siteId=generateId(),name=job.userText.substring(0,100),base="https://website-bot.bobbyjohon8585.workers.dev",finalHtml=html.replace(/BLOG_URL_PLACEHOLDER/g,`${base}/blog/${siteId}`);
- await env.SITES.put(`site_${siteId}`,JSON.stringify({html:finalHtml,assets,paid:false,ownerChatId:String(job.chatId),createdAt:Date.now()}));
- const p=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env);
- if(!p?.authorization_url||!p.reference){await env.SITES.delete(`site_${siteId}`);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Secure payment link could not be created, so no website order was saved. Please try /newsite again.");return}
+ let paymentUrl=String(result.payment_url||""),paymentReference=String(result.payment_reference||"");
+ if(!paymentUrl||!paymentReference){
+  const existingSites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];
+  const existingSite=existingSites.find(x=>String(x.siteId)===siteId);
+  if(existingSite?.paymentReference&&existingSite?.paymentUrl){
+   paymentReference=String(existingSite.paymentReference);paymentUrl=String(existingSite.paymentUrl);
+  }else{
+   const deterministicReference="wp_"+jobId.replace(/[^a-zA-Z0-9_-]/g,"").slice(0,80);
+   const savedPending=await env.SITES.get(`pending_payment_${deterministicReference}`,"json");
+   let payment=savedPending?.authorizationUrl?{reference:deterministicReference,authorization_url:savedPending.authorizationUrl}:null;
+   if(!payment)payment=await initPaystack(job.chatId,job.price,env.PAYSTACK_SECRET_KEY,siteId,"site",null,null,env,deterministicReference);
+   if(!payment?.authorization_url||!payment.reference){
+    const error=new Error("Secure payment link could not be created for this website job.");
+    error.code="PROVIDER_UNAVAILABLE";error.retryAfterSeconds=300;throw error;
+   }
+   paymentReference=String(payment.reference);paymentUrl=String(payment.authorization_url);
+  }
+  await env.BLOG_DB.prepare("UPDATE site_job_results SET payment_reference=?,payment_url=?,status='ready',updated_at=? WHERE job_id=?").bind(paymentReference,paymentUrl,Date.now(),jobId).run();
+ }
  const sites=await env.SITES.get(`sites_${job.chatId}`,"json")||[];
- sites.push({siteId,tier:job.tier,price:job.price,name,tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",paymentReference:p.reference,paymentUrl:p.authorization_url,createdAt:Date.now()});
- try{await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites))}
- catch(e){await env.SITES.delete(`site_${siteId}`);await env.SITES.delete(`pending_payment_${p.reference}`);console.error("Could not save site list:",e.message);await sendMessage(env.TELEGRAM_TOKEN,job.chatId,"❌ Could not save your website order. No payment link was issued; please try again.");return}
- await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${job.price.toLocaleString()}\n\n[Complete payment](${p.authorization_url}) whenever you are ready. Payment is pending verification.\n\nUse /mysites to manage this preview.`)
+ let owned=sites.find(x=>String(x.siteId)===siteId);
+ if(!owned){
+  owned={siteId,tier:job.tier,price:job.price,name:String(job.userText||"").substring(0,100),tweaksUsed:0,tweaksLimit:0,paid:false,paymentStatus:"pending",paymentReference,paymentUrl,createdAt:Date.now(),creationJobId:jobId};
+  sites.push(owned);
+ }else{
+  owned.paymentReference=paymentReference;owned.paymentUrl=paymentUrl;owned.paymentStatus=owned.paid?"paid":"pending";
+ }
+ await env.SITES.put(`sites_${job.chatId}`,JSON.stringify(sites));
+ const claim=await env.BLOG_DB.prepare("UPDATE site_job_results SET notification_claimed=1,status='notified',updated_at=? WHERE job_id=? AND notification_claimed=0").bind(Date.now(),jobId).run();
+ if(Number(claim.meta?.changes||0)!==1){console.log("Duplicate website preview notification suppressed.",{jobId,siteId});return;}
+ await sendMessage(env.TELEGRAM_TOKEN,job.chatId,`✅ Preview: ${base}/site/${siteId}\n\n💳 Unlock for ₦${Number(job.price).toLocaleString()}\n\n[Complete payment](${paymentUrl}) whenever you are ready. Payment is pending verification.\n\nUse /mysites to manage this preview.`);
+ console.log("Single website preview and payment reference issued for queue job.",{jobId,siteId,paymentReference});
 }
 
 async function processTweakJob(job,env){
@@ -1243,14 +1283,16 @@ async function handlePaystackWebhook(request,env){
 }
 
 
-async function initPaystack(chatId,amount,secretKey,siteId,type,domain,targetSiteId,env){
+async function initPaystack(chatId,amount,secretKey,siteId,type,domain,targetSiteId,env,referenceOverride=null){
  try{
   if(!env||!secretKey||!Number.isFinite(Number(amount))||Number(amount)<=0)return null;
   const amountKobo=Math.round(Number(amount)*100),purchaseType=type||"site",metadata={chatId:String(chatId),purchaseType,expectedAmountKobo:amountKobo,currency:"NGN"};
   if(purchaseType==="tweak")metadata.targetSiteId=String(targetSiteId||"");else if(purchaseType==="domain")metadata.domain=String(domain||"");else metadata.siteId=String(siteId||"");
-  const res=await fetch("https://api.paystack.co/transaction/initialize",{method:"POST",headers:{Authorization:`Bearer ${secretKey}`,"Content-Type":"application/json"},body:JSON.stringify({email:`user${chatId}@webpanda.app`,amount:amountKobo,currency:"NGN",metadata}),signal:AbortSignal.timeout(10000)}),out=await res.json();
+  const payload={email:`user${chatId}@webpanda.app`,amount:amountKobo,currency:"NGN",metadata};
+  if(referenceOverride)payload.reference=String(referenceOverride);
+  const res=await fetch("https://api.paystack.co/transaction/initialize",{method:"POST",headers:{Authorization:`Bearer ${secretKey}`,"Content-Type":"application/json"},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)}),out=await res.json();
   if(!res.ok||!out.status||!out.data?.authorization_url||!out.data?.reference){console.error("Paystack init:",res.status,out.message);return null}
-  const p={reference:String(out.data.reference),chatId:String(chatId),type:purchaseType,siteId:siteId?String(siteId):null,targetSiteId:targetSiteId?String(targetSiteId):null,domain:domain?String(domain):null,amountKobo,currency:"NGN",createdAt:Date.now()};
+  const p={reference:String(out.data.reference),chatId:String(chatId),type:purchaseType,siteId:siteId?String(siteId):null,targetSiteId:targetSiteId?String(targetSiteId):null,domain:domain?String(domain):null,amountKobo,currency:"NGN",authorizationUrl:String(out.data.authorization_url),createdAt:Date.now()};
   await env.SITES.put(`pending_payment_${p.reference}`,JSON.stringify(p),{expirationTtl:2592000});return out.data;
  }catch(e){console.error("Paystack init error:",e.message);return null}
 }
