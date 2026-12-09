@@ -1327,7 +1327,10 @@ DESIGN AND CONTENT:
 - Forms must validate inputs and provide honest feedback. Never claim a message was sent or an external action completed unless a real integration exists.
 - Use vanilla JavaScript only. No external frameworks, build tools, or dependencies. Keep CSS and JS embedded in the document.
 - Keep interactions resilient: guard missing elements, support reduced motion, and avoid console errors.
-- For multi-page Business and Complex sites, create distinct navigable page views with meaningful page-specific content. Preserve browser back/forward behavior where possible and ensure direct hash navigation works.
+- MULTI-PAGE IMPLEMENTATION CONTRACT (Business and Complex): this platform stores one HTML file, so implement a real client-side multi-page application inside that file. Create one dedicated <section data-page="home" id="home">...</section> for EACH page, with a unique slug and substantial page-specific content. Do not make ordinary scrolling sections masquerade as pages.
+- Add a primary <nav> whose links use href="#home", href="#about", etc. Every link must match exactly one data-page view. Only the active page view may be visible; hide inactive views with the hidden attribute or a dedicated CSS class, and implement a vanilla-JS router that switches views on click, handles initial direct hash URLs, browser back/forward, and updates active navigation state. The home page must render when no valid hash exists.
+- Each page must have its own distinct layout/content purpose, not duplicated filler. Give each page a real heading, useful copy, and relevant components. Avoid tiny placeholder pages. Aim for at least 350 meaningful visible text characters per page, excluding navigation, footer, scripts, and styles.
+- COMPLEX QUALITY BAR: build at least 5 full page views and aim for 18,000+ characters of complete HTML/CSS/JS when the brief calls for a professional multi-page site. Include all explicit requested pages and features even when this means exceeding the minimum.
 - PLAN PAGE MINIMUMS ARE MANDATORY: Business must have at least 3 distinct page views; Complex must have at least 5. A set of scrolling sections on one landing page does not count. Put every page in the primary navigation and make each destination render its own page-specific content.
 
 BLOG:
@@ -1360,8 +1363,9 @@ REPAIR REQUIREMENTS:
 - Preserve the customer's business identity, requested content, design direction, images, links and any working features.
 - Do not replace the website with a generic template or a short landing page.
 - Business requires at least 3 genuinely distinct, navigable page views; Complex requires at least 5 genuinely distinct, navigable page views. Build more when the brief calls for them.
-- Put clear navigation links in a real <nav>. Each page view must have its own matching destination and substantial page-specific content. Do not count several scrolling sections on one landing page as separate pages.
-- Implement page navigation so only the selected page view is shown at a time, with working browser back/forward and direct hash navigation.
+- Implement each page as a dedicated <section data-page="unique-slug" id="unique-slug"> with substantial page-specific content. Create at least 5 for Complex and at least 3 for Business.
+- Put every page in a real primary <nav> with matching href="#unique-slug" links. Only one page view should be visible at a time. Include a working vanilla-JS router for click navigation, initial/direct hash URLs, browser back/forward, and active nav state.
+- Give every page at least 350 meaningful visible text characters; do not pad with repeated filler or count navigation/footer text. Keep the customer's explicitly requested pages and features.
 - Keep all requested functionality. Do not remove a feature to shorten the document.
 - Implement every missing customer-requested feature as a visible, usable interface with working front-end interactions. Never claim remote payments, authentication, or database actions that are not actually connected.
 - Keep it responsive, accessible, and functional on mobile and desktop.
@@ -1573,35 +1577,39 @@ function auditWebsiteQuality(value, tier, userBrief = "") {
   const issues = [];
   if (!isCompleteHtml(html)) return { ok: false, issues: ["The output is not a complete HTML document."], pageViews: 0 };
 
-  // Count destinations exposed by the primary navigation, not merely section tags.
   const navBlocks = html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi) || [];
-  const ids = new Set();
-  for (const match of html.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)) ids.add(match[1]);
+  const pageBlocks = [...html.matchAll(/<section\b(?=[^>]*\bdata-page\s*=\s*["']([^"']+)["'])[^>]*>/gi)];
+  const pageSlugs = [...new Set(pageBlocks.map(match => match[1].trim().toLowerCase()).filter(Boolean))];
   const destinations = new Set();
   for (const nav of navBlocks) {
-    for (const link of nav.matchAll(/<a\b[^>]*href\s*=\s*["']#([^"'?]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
-      const raw = link[1].replace(/^\//, "").replace(/^#/, "");
-      const target = raw.split("/").filter(Boolean).pop() || raw;
-      if (ids.has(target)) destinations.add(target);
+    for (const link of nav.matchAll(/<a\b[^>]*href\s*=\s*["']#([^"'?]+)["'][^>]*>/gi)) destinations.add(link[1].trim().toLowerCase());
+  }
+  const matchedPages = pageSlugs.filter(slug => destinations.has(slug));
+  const pageViews = matchedPages.length;
+
+  if (tier !== "Starter" && navBlocks.length === 0) issues.push("The website is missing a semantic <nav> element containing primary page navigation.");
+  if (pageViews < minimumViews) {
+    issues.push(tier + " requires at least " + minimumViews + " distinct page views implemented as <section data-page=\"slug\"> containers and linked from the primary navigation. The output currently has " + pageViews + " matching page containers. Ordinary scrolling sections do not count.");
+  }
+  if (tier !== "Starter") {
+    const routerScript = /querySelectorAll\s*\(\s*["'][^"']*data-page/i.test(html);
+    const hashHandling = /hashchange|location\.hash|popstate/i.test(html);
+    if (!routerScript || !hashHandling) issues.push("The multi-page site is missing a working client-side page router with direct hash loading and browser back/forward support.");
+    for (const match of pageBlocks) {
+      const slug = match[1].trim().toLowerCase();
+      if (!matchedPages.includes(slug)) continue;
+      const start = match.index + match[0].length;
+      const next = pageBlocks.find(item => item.index > match.index);
+      const close = html.indexOf("</section>", start);
+      const end = next ? Math.min(next.index, close < 0 ? next.index : close) : (close < 0 ? html.length : close);
+      const segment = html.slice(start, end);
+      const visibleText = segment.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      if (visibleText.length < 220) issues.push("The '" + slug + "' page is too thin (" + visibleText.length + " visible text characters). Give every page substantial, useful page-specific content.");
     }
   }
-  const pageViews = destinations.size;
-  if (pageViews < minimumViews) {
-    issues.push(tier + " plan requires at least " + minimumViews +
-      " distinct, navigable page views; the primary navigation currently exposes only " + pageViews +
-      " matching page destinations. Separate pages must not be replaced by a single scrolling landing page.");
-  }
-  if (tier !== "Starter" && navBlocks.length === 0) {
-    issues.push("The website is missing a semantic <nav> element containing working page navigation.");
-  }
-  if (tier === "Complex" && html.length < 12000) {
-    issues.push("The Complex website is unusually small (" + html.length +
-      " characters) for the requested multi-page scope. Add substantial page-specific content and implement the requested features.");
-  }
+  if (tier === "Complex" && html.length < 18000) issues.push("The Complex website is too short (" + html.length + " characters). Build a substantial professional multi-page experience; target at least 18,000 characters.");
   const missingFeatures = detectRequestedWebsiteFeatures(userBrief).filter(feature => !feature.check.test(html));
-  for (const feature of missingFeatures) {
-    issues.push("The customer explicitly requested " + feature.name + ", but the generated website does not appear to include the required interface or controls.");
-  }
+  for (const feature of missingFeatures) issues.push("The customer explicitly requested " + feature.name + ", but the generated website does not appear to include the required interface or controls.");
   return { ok: issues.length === 0, issues, pageViews, missingFeatures: missingFeatures.map(feature => feature.name) };
 }
 
@@ -1721,7 +1729,8 @@ function buildGroqFallbackPrompt(originalPrompt) {
   return "You are WebPanda, a senior web designer and front-end engineer. Build a complete, polished, responsive website from the customer's exact brief. Return ONLY a complete self-contained HTML5 document with embedded CSS and vanilla JS, starting <!DOCTYPE html> and ending </html>.\n\n" +
     "PLAN: " + plan + repairText + "\n\nMANDATORY:\n" +
     "- Follow the customer's business, audience, requested pages, content, style and features; do not use a generic template.\n" +
-    "- Starter: one polished static page. Business: at least 3 genuinely distinct navigable page views. Complex: at least 5 genuinely distinct navigable page views. Scrolling sections do not count as separate pages.\n" +
+    "- Business/Complex must be a real single-file multi-page app: each page is a dedicated <section data-page=\"slug\" id=\"slug\"> with its own substantial content, linked from primary <nav> using href=\"#slug\". Only one page is visible at once. Implement JS routing for clicks, direct hash loading, hashchange and browser back/forward. Do not use a long scrolling landing page as a substitute.\n" +
+    "- Starter: one polished static page. Business: at least 3 page views. Complex: at least 5 page views and target 18,000+ complete HTML/CSS/JS characters. Aim for 350+ meaningful visible text characters on each page.\n" +
     "- Implement requested controls and front-end interactions. Make navigation, menus, forms, search, filters, booking and cart interfaces work where requested.\n" +
     "- Responsive mobile-first layout, accessible labels/focus states, viewport meta tag, no horizontal overflow.\n" +
     "- Do not invent business facts or pretend remote payments, authentication, messages or database actions succeeded without a real integration.\n" +
