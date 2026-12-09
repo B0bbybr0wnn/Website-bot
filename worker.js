@@ -1273,6 +1273,25 @@ async function sendMessage(token, chatId, text) {
   }
 }
 
+function ensureClientSidePageRouter(value) {
+  let html = String(value || "");
+  if (!/<section\b[^>]*\bdata-page\s*=/i.test(html) || !/<nav\b/i.test(html)) return html;
+  const router = '<style id="webpanda-page-router-style">section[data-page][hidden]{display:none!important}</style>\n' +
+    '<script id="webpanda-page-router">(function(){' +
+    'function init(){var pages=[].slice.call(document.querySelectorAll("section[data-page]"));' +
+    'var links=[].slice.call(document.querySelectorAll("nav a[href^=\\\"#\\\"]"));if(!pages.length||!links.length)return;' +
+    'var map={};pages.forEach(function(p){var s=(p.getAttribute("data-page")||p.id||"").trim().toLowerCase();if(s)map[s]=p;});' +
+    'function render(){var h=decodeURIComponent((location.hash||"").replace(/^#/,"")).trim().toLowerCase();' +
+    'var active=map[h]?h:(map.home?"home":Object.keys(map)[0]);' +
+    'pages.forEach(function(p){var s=(p.getAttribute("data-page")||p.id||"").trim().toLowerCase();var on=s===active;p.hidden=!on;p.setAttribute("aria-hidden",on?"false":"true");if(on)p.setAttribute("aria-current","page");else p.removeAttribute("aria-current");});' +
+    'links.forEach(function(a){var on=(a.getAttribute("href")||"").slice(1).toLowerCase()===active;if(on)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");a.classList.toggle("active",on);});}' +
+    'window.addEventListener("hashchange",render);window.addEventListener("popstate",render);render();setTimeout(render,0);}' +
+    'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init,{once:true});else init();})();</script>';
+  if (html.indexOf('id="webpanda-page-router"') !== -1) return html;
+  const bodyClose = html.toLowerCase().lastIndexOf("</body>");
+  return bodyClose < 0 ? html : html.slice(0, bodyClose) + router + "\n" + html.slice(bodyClose);
+}
+
 async function generateWebsite(userPrompt, tier, env, uploadedAssets = []) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${env.GEMINI_API_KEY}`;
   const tierRules = {
