@@ -1221,6 +1221,7 @@ async function handlePaystackWebhook(request,env){
    }else{
     msg+="\n\n✏️ You have 3 free edits. Describe a change whenever you're ready.";
    }
+   msg+="\\n\\n🖼️ *Add or change website images*\\nAfter payment, you can use these commands anytime. The bot will ask you to upload the image after you send a command.\\n\\n/applylogo — Add or change your logo\\n/applyfavicon — Add a favicon\\n/applyhero — Add a hero/banner image\\n/applygallery — Add gallery images\\n\\nThese image uploads do not use your 3 free edit credits.";
    await sendMessage(env.TELEGRAM_TOKEN,chat,msg);
   }else throw Error("Unsupported payment type");
   await env.BLOG_DB.prepare("UPDATE payment_events SET status='processed',updated_at=? WHERE reference=?").bind(Date.now(),reference).run();
