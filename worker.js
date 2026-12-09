@@ -1323,6 +1323,7 @@ DESIGN AND CONTENT:
 - Check mentally at every listed width for overlap, clipped navigation, overflow, tiny text, and awkward blank gaps.
 - Use tasteful visual assets only when suitable. Prefer reliable remote image URLs or elegant CSS treatments; include descriptive alt text. Do not reference local files that do not exist.
 - Implement navigation, mobile menus, tabs, accordions, filters, and buttons when included in the brief. Every visible control must work or be clearly presented as a non-functional visual element; do not leave dead buttons.
+- Before writing the website, extract every explicit feature the customer requested (for example booking, product catalogue/cart, login, dashboard, search/filter, gallery, and contact form). Include the appropriate visible interface and working front-end interaction for each one. Do not silently omit requested features. If a real external service or backend is unavailable, make the limitation honest in the interface and never fake a successful remote action.
 - Forms must validate inputs and provide honest feedback. Never claim a message was sent or an external action completed unless a real integration exists.
 - Use vanilla JavaScript only. No external frameworks, build tools, or dependencies. Keep CSS and JS embedded in the document.
 - Keep interactions resilient: guard missing elements, support reduced motion, and avoid console errors.
