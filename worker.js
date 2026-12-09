@@ -1874,52 +1874,56 @@ async function callWithFallback(geminiUrl, prompt, env, options = {}) {
     return await callGemini(geminiUrl, prompt, options);
   } catch (geminiError) {
     const retryable = geminiError?.code === "GEMINI_DAILY_QUOTA" || geminiError?.code === "PROVIDER_UNAVAILABLE";
-    if (!retryable || !env.GROQ_API_KEY) throw geminiError;
-    console.warn("Gemini unavailable; attempting Groq fallback.", { reason: geminiError.code });
-    try {
-      const groqPrompt = buildGroqFallbackPrompt(prompt);
-      console.log("Prepared compact Groq fallback prompt.", { originalPromptChars: String(prompt).length, compactPromptChars: groqPrompt.length });
-      const html = await callGroq(groqPrompt, env.GROQ_API_KEY);
-      if (!isCompleteHtml(html)) throw new Error("Groq returned incomplete HTML");
-      console.log("Groq fallback completed successfully.");
-      return html;
-    } catch (groqError) {
-      console.warn("Groq fallback unavailable; trying Cloudflare Workers AI.", {
-        reason: groqError?.code || groqError?.message || "unknown Groq error"
-      });
-      if (env.AI && typeof env.AI.run === "function") {
-        try {
-          const html = await callCloudflareWorkersAI(prompt, env);
-          return html;
-        } catch (cloudflareError) {
-          console.error("Cloudflare Workers AI fallback failed:", cloudflareError?.message || String(cloudflareError));
-          const unavailable = new Error(
-            "Gemini, Groq and Cloudflare Workers AI are temporarily unavailable. " +
-            "Cloudflare reason: " + String(cloudflareError?.message || "unknown error").slice(0, 220)
-          );
-          unavailable.code = "PROVIDER_UNAVAILABLE";
-          unavailable.retryAfterSeconds = Math.max(
-            60,
-            Number(groqError?.retryAfterSeconds || 0),
-            Number(geminiError?.retryAfterSeconds || 0)
-          );
-          throw unavailable;
-        }
+    if (!retryable) throw geminiError;
+    let groqError = null;
+
+    if (env.GROQ_API_KEY) {
+      console.warn("Gemini unavailable; attempting Groq fallback.", { reason: geminiError.code });
+      try {
+        const groqPrompt = buildGroqFallbackPrompt(prompt);
+        console.log("Prepared compact Groq fallback prompt.", { originalPromptChars: String(prompt).length, compactPromptChars: groqPrompt.length });
+        const html = await callGroq(groqPrompt, env.GROQ_API_KEY);
+        if (!isCompleteHtml(html)) throw new Error("Groq returned incomplete HTML");
+        console.log("Groq fallback completed successfully.");
+        return html;
+      } catch (err) {
+        groqError = err;
+        console.warn("Groq fallback unavailable; checking Cloudflare Workers AI.", { reason: err?.code || err?.message || "unknown Groq error" });
       }
-      // Until the AI binding is configured, preserve Groq's provider wait so
-      // the queue safely reschedules instead of dropping the customer's job.
-      if (groqError?.code === "GROQ_RATE_LIMIT") {
-        const rateError = new Error("Groq is rate limited and Cloudflare Workers AI is not configured. Retry in about " + Number(groqError.retryAfterSeconds || 30) + " seconds.");
-        rateError.code = "GROQ_RATE_LIMIT";
-        rateError.retryAfterSeconds = Math.max(15, Number(groqError.retryAfterSeconds || 30));
-        throw rateError;
+    } else {
+      console.warn("Gemini unavailable and GROQ_API_KEY is not configured; trying Cloudflare Workers AI.", { reason: geminiError.code });
+    }
+
+    if (env.AI && typeof env.AI.run === "function") {
+      try {
+        return await callCloudflareWorkersAI(prompt, env);
+      } catch (cloudflareError) {
+        console.error("Cloudflare Workers AI fallback failed:", cloudflareError?.message || String(cloudflareError));
+        const reasons = [
+          "Gemini: " + String(geminiError?.message || geminiError).slice(0, 180),
+          groqError ? "Groq: " + String(groqError?.message || groqError).slice(0, 180) : "",
+          "Cloudflare AI: " + String(cloudflareError?.message || cloudflareError).slice(0, 180)
+        ].filter(Boolean).join(" | ");
+        const unavailable = new Error("All configured website AI providers are temporarily unavailable. " + reasons);
+        unavailable.code = "PROVIDER_UNAVAILABLE";
+        unavailable.retryAfterSeconds = Math.max(60, Number(cloudflareError?.retryAfterSeconds || 0), Number(groqError?.retryAfterSeconds || 0), Number(geminiError?.retryAfterSeconds || 0));
+        throw unavailable;
       }
-      const groqReason = String(groqError?.message || "unknown Groq error").slice(0, 300);
-      const unavailable = new Error("Both Gemini and Groq providers are temporarily unavailable. Groq reason: " + groqReason);
+    }
+
+    if (groqError?.code === "GROQ_RATE_LIMIT") {
+      const rateError = new Error("Groq is rate limited and Cloudflare Workers AI is not configured. Retry in about " + Number(groqError.retryAfterSeconds || 30) + " seconds.");
+      rateError.code = "GROQ_RATE_LIMIT";
+      rateError.retryAfterSeconds = Math.max(15, Number(groqError.retryAfterSeconds || 30));
+      throw rateError;
+    }
+    if (groqError) {
+      const unavailable = new Error("Gemini and Groq are temporarily unavailable. Groq reason: " + String(groqError?.message || groqError).slice(0, 300));
       unavailable.code = "PROVIDER_UNAVAILABLE";
-      unavailable.retryAfterSeconds = Math.max(300, Number(geminiError.retryAfterSeconds || 0));
+      unavailable.retryAfterSeconds = Math.max(300, Number(groqError?.retryAfterSeconds || 0), Number(geminiError?.retryAfterSeconds || 0));
       throw unavailable;
     }
+    throw geminiError;
   }
 }
 
