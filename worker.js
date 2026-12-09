@@ -1600,8 +1600,7 @@ function auditWebsiteQuality(value, tier, userBrief = "") {
       if (!matchedPages.includes(slug)) continue;
       const start = match.index + match[0].length;
       const next = pageBlocks.find(item => item.index > match.index);
-      const close = html.indexOf("</section>", start);
-      const end = next ? Math.min(next.index, close < 0 ? next.index : close) : (close < 0 ? html.length : close);
+      const end = next ? next.index : html.length;
       const segment = html.slice(start, end);
       const visibleText = segment.replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
       if (visibleText.length < 220) issues.push("The '" + slug + "' page is too thin (" + visibleText.length + " visible text characters). Give every page substantial, useful page-specific content.");
