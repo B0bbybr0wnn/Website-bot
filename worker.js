@@ -110,6 +110,15 @@ export default {
             console.error("Could not notify user about failed edit:", notifyError.message);
             message.retry({ delaySeconds: 60 });
           }
+        } else if (!job.isTweak && attempts >= 3) {
+          try {
+            await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
+              "⚠️ I couldn't produce a website that met your selected plan and brief after several attempts. I haven't created a preview or requested payment. Please send /newsite to try again; your existing websites are safe.");
+            message.ack();
+          } catch (notifyError) {
+            console.error("Could not notify user about failed website quality check:", notifyError.message);
+            message.retry({ delaySeconds: 60 });
+          }
         } else {
           message.retry({ delaySeconds: Math.min(60, attempts * 15) });
         }
