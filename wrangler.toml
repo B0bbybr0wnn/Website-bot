@@ -32,3 +32,6 @@ enabled = true
 enabled = true
 invocation_logs = true
 persist = true
+
+[ai]
+binding = "AI"
