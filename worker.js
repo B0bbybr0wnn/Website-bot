@@ -1274,14 +1274,14 @@ async function generateWebsite(userPrompt, tier, env, uploadedAssets = []) {
 - Use static content and simple front-end interactions only.
 - Do not build separate pages, a dashboard, user accounts, database-backed features, CMS, or complex application workflows.`,
     Business: `BUSINESS — ₦85,000
-- Deliver a small, professional multi-page business website, normally 3–5 distinct pages/views based on the customer's actual brief.
+- Deliver a professional multi-page business website with at least 3 distinct, fully navigable page views. Build 3–5 or more when the customer's brief requires them.
 - Give each page a clear purpose, such as Home, About, Services or Products, Gallery or Portfolio, and Contact. Choose the pages that fit the business; do not force irrelevant pages.
 - Provide clear navigation between distinct page views. Because the website is delivered as one self-contained HTML file, implement page-like views with reliable client-side routing (for example, hash routes) so navigation behaves like a small multi-page website rather than one very long scrolling landing page.
 - Use professional layouts, consistent branding, responsive design, and useful lightweight interactions.
 - Keep it primarily static. Do not add a full admin dashboard, user account system, database, CMS, or complex application backend.`,
     Complex: `COMPLEX — ₦180,000
 - Deliver a premium, professionally structured website or web-app experience shaped by the customer's exact brief.
-- Build the pages/views the project genuinely needs; typically 5–10 or more where the brief justifies them. Use distinct page views and clear navigation, not one oversized landing page.
+- Deliver at least 5 distinct, fully navigable page views, and build 5–10 or more when the customer's brief justifies them. Use separate page views with clear navigation, not one oversized landing page or a collection of scrolling sections.
 - Include appropriate advanced front-end functionality requested in the brief, such as searchable/filterable catalogues, booking flows, dashboards, multi-step forms, interactive listings, or account-interface prototypes.
 - Use polished information architecture, refined visual design, responsive layouts, and thoughtful interaction states throughout.
 - Implement real server-side features only when the brief supplies a usable backend/API or the existing platform actually supports it. Otherwise build the strongest honest front-end experience possible, using clearly separated demo/local interactions where appropriate. Never pretend a form was submitted, a payment processed, an account authenticated, or data saved to a remote database when that did not happen.`
@@ -1318,6 +1318,7 @@ DESIGN AND CONTENT:
 - Use vanilla JavaScript only. No external frameworks, build tools, or dependencies. Keep CSS and JS embedded in the document.
 - Keep interactions resilient: guard missing elements, support reduced motion, and avoid console errors.
 - For multi-page Business and Complex sites, create distinct navigable page views with meaningful page-specific content. Preserve browser back/forward behavior where possible and ensure direct hash navigation works.
+- PLAN PAGE MINIMUMS ARE MANDATORY: Business must have at least 3 distinct page views; Complex must have at least 5. A set of scrolling sections on one landing page does not count. Put every page in the primary navigation and make each destination render its own page-specific content.
 
 BLOG:
 If the customer's brief requests a blog, news, articles, posts, updates, magazine, journal, or press section, add a visible Blog navigation link with href="BLOG_URL_PLACEHOLDER". Otherwise do not add a Blog link.
