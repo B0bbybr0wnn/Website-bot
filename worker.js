@@ -52,13 +52,15 @@ export default {
       try {
         const claim = await claimQueueJob(jobId, env);
         if (claim === "processed") { message.ack(); continue; }
-        if (claim === "busy") { message.retry({ delaySeconds: 30 }); continue; }
+        // A different delivery owns this job, or it is waiting for its scheduled retry.
+        // Acknowledge duplicate deliveries rather than multiplying queue retries.
+        if (claim === "busy") { message.ack(); continue; }
         try {
           if (job.isTweak) await processTweakJob(job, env);
           else await processNewSiteJob(job, env);
           await completeQueueJob(jobId, env);
           message.ack();
-        } catch (err) { await releaseQueueJob(jobId, env); throw err; }
+        } catch (err) { throw err; }
       } catch (err) {
         if (err?.code === "GROQ_RATE_LIMIT") {
           // This is a recoverable provider throttle, not a failed customer job.
@@ -79,8 +81,8 @@ export default {
                 `⏳ The AI service is busy right now. Your request is safely queued and will retry automatically in about ${delaySeconds} seconds. You don't need to send it again.`);
               await env.SITES.put(noticeKey, "sent", { expirationTtl: 3600 });
             }
-            await releaseQueueJob(jobId, env);
             await env.JOB_QUEUE.send(retryJob, { delaySeconds });
+            await releaseQueueJob(jobId, env, Date.now() + delaySeconds * 1000);
             message.ack();
             continue;
           } catch (retryError) {
@@ -102,9 +104,9 @@ export default {
           } catch (notifyError) {
             console.error("Could not send Gemini quota notice:", notifyError.message);
           }
-          await releaseQueueJob(jobId, env);
           const delaySeconds = Math.min(86400, Math.max(60, Number(err.retryAfterSeconds || 3600)));
           await env.JOB_QUEUE.send(job, { delaySeconds });
+          await releaseQueueJob(jobId, env, Date.now() + delaySeconds * 1000);
           message.ack();
           continue;
         }
@@ -116,22 +118,28 @@ export default {
             const retryHint = siteNumber > 0 ? `You can try again with /edit${siteNumber}.` : "Open /mysites and select the website to try again.";
             await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
               `⚠️ I couldn't complete that website edit after several attempts. Your existing website has been kept safe. If the change wasn't applied, your edit credit was not used.\n\n${retryHint}\n\nIf the preview already shows your requested change, no need to submit it again.`);
+            await completeQueueJob(jobId, env);
             message.ack();
           } catch (notifyError) {
             console.error("Could not notify user about failed edit:", notifyError.message);
+            await releaseQueueJob(jobId, env, Date.now() + 60000);
             message.retry({ delaySeconds: 60 });
           }
         } else if (!job.isTweak && attempts >= 3) {
           try {
             await sendMessage(env.TELEGRAM_TOKEN, job.chatId,
               "⚠️ I couldn't produce a website that met your selected plan and brief after several attempts. I haven't created a preview or requested payment. Please send /newsite to try again; your existing websites are safe.");
+            await completeQueueJob(jobId, env);
             message.ack();
           } catch (notifyError) {
             console.error("Could not notify user about failed website quality check:", notifyError.message);
+            await releaseQueueJob(jobId, env, Date.now() + 60000);
             message.retry({ delaySeconds: 60 });
           }
         } else {
-          message.retry({ delaySeconds: Math.min(60, attempts * 15) });
+          const delaySeconds = Math.min(60, attempts * 15);
+          await releaseQueueJob(jobId, env, Date.now() + delaySeconds * 1000);
+          message.retry({ delaySeconds });
         }
       }
     }
@@ -1036,17 +1044,20 @@ async function claimQueueJob(jobId, env) {
   if (Number(inserted.meta.changes) === 1) return "claimed";
   const prior = await env.BLOG_DB.prepare("SELECT status,updated_at FROM queue_jobs WHERE job_id=?").bind(jobId).first();
   if (prior?.status === "processed") return "processed";
-  if (prior?.status === "processing" && now - Number(prior.updated_at || 0) < 180000) return "busy";
-  const reclaimed = await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='processing',updated_at=? WHERE job_id=? AND (status='pending' OR (status='processing' AND updated_at=?))").bind(now, jobId, Number(prior?.updated_at || 0)).run();
+  // Prevent another delivery from starting the same expensive build while the
+  // original queue consumer is still within Cloudflare's execution window.
+  if (prior?.status === "pending" && Number(prior.updated_at || 0) > now) return "busy";
+  if (prior?.status === "processing" && now - Number(prior.updated_at || 0) < 960000) return "busy";
+  const reclaimed = await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='processing',updated_at=? WHERE job_id=? AND ((status='pending' AND updated_at<=?) OR (status='processing' AND updated_at=?))").bind(now, jobId, now, Number(prior?.updated_at || 0)).run();
   if (!reclaimed.meta || Number(reclaimed.meta.changes) !== 1) return "busy";
   return "claimed";
 }
 async function completeQueueJob(jobId, env) {
   await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='processed',updated_at=? WHERE job_id=? AND status='processing'").bind(Date.now(), jobId).run();
 }
-async function releaseQueueJob(jobId, env) {
-  try { await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='pending',updated_at=0 WHERE job_id=? AND status='processing'").bind(jobId).run(); }
-  catch (err) { console.error("Could not release queue job lease:", err.message); }
+async function releaseQueueJob(jobId, env, notBefore = 0) {
+  await env.BLOG_DB.prepare("UPDATE queue_jobs SET status='pending',updated_at=? WHERE job_id=? AND status='processing'")
+    .bind(Number(notBefore || 0), jobId).run();
 }
 
 async function processNewSiteJob(job,env){
